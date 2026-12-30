@@ -17,7 +17,7 @@ if [ ! -e "$PORT" ]; then
 fi
 
 mkdir -p "$BUILD"
-echo ">> 编译（$FQBN）"
+echo ">> 编译（${FQBN}）"
 "$ARDUINO_CLI" compile \
   --fqbn "$FQBN" \
   --build-path "$BUILD" \
@@ -25,7 +25,7 @@ echo ">> 编译（$FQBN）"
   "$SKETCH"
 
 echo
-echo ">> 烧录到 $PORT（若卡在 Connecting... 请按住开发板 BOOT 键直到开始写入）"
+echo ">> 烧录到 ${PORT}（若卡在 Connecting... 请按住开发板 BOOT 键直到开始写入）"
 "$ARDUINO_CLI" upload \
   -p "$PORT" \
   --fqbn "$FQBN" \
