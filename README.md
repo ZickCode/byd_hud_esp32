@@ -35,10 +35,11 @@ byd_hud_esp32/
 | OLED 引脚 | ESP32 GPIO | 说明 |
 |---|---|---|
 | GND | GND | 共地 |
-| VCC | 3.3V | 统一接 3.3V 最稳妥（部分模块标 3.3–5V，但逻辑按 3.3V 用） |
-| SCL | GPIO22 | ESP32 硬件 I2C SCL（默认引脚，可改 `OLED_SCL`） |
-| SDA | GPIO21 | ESP32 硬件 I2C SDA（默认引脚，可改 `OLED_SDA`） |
+| VDD（≡VCC） | 3V3 | 模块丝印写 VDD 就是电源正极，接开发板的 3V3 针脚（不要接 VIN/5V） |
+| SCK（≡SCL） | GPIO22 | I2C 时钟，板子上丝印可能是 `D22` / `22` / `IO22` / `SCL` |
+| SDA | GPIO21 | I2C 数据，板子上丝印可能是 `D21` / `21` / `IO21` / `SDA` |
 
+- ESP32 DevKit 的丝印一般写 `D22`/`D21` 而不是 `GPIO22`/`GPIO21`；30/38 针常见布局里 `D22` 紧挨着 `TXD`，`D21` 紧挨着 `RXD`；
 - 4 针模块没有 RESET 脚，驱动用软件复位，不需要额外接线；
 - 上电自动探测 I2C 地址 `0x3C`（多数）和 `0x3D`，不用手动改；
 - 串口会打印 `[OLED] SSD1306 128x64 at 0x3C ready`；如果显示 `not found` 见下方常见问题（蓝牙仍会正常收帧，只是不显示）。
