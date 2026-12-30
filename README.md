@@ -204,7 +204,7 @@ clang++ -std=c++17 -Wall -Wextra -I firmware/byd_hud_display \
 | OLED 全黑不亮，串口出现 `[OLED] SSD1306 not found` | 查 4 根线是否接错位（SDA=GPIO21、SCL=GPIO22 最容易反）、VCC 是否 3.3V、GND 是否共地；代码会自动试 `0x3C` / `0x3D`；杜邦线太长把 `OLED_I2C_HZ` 从 `400000UL` 降到 `100000UL`；若屏背面丝印是 SH1106（不是 SSD1306）需换 SH110X 库，发我丝印 |
 | OLED 画面倒置 | `config.h` 的 `OLED_ROTATE` 在 `0` 和 `2` 之间切换（128x64 该库只支持这两种旋转） |
 | OLED 只亮一部分 / 花屏 | 多数是供电或接触问题：换短线、换 3.3V 来源；降低 `OLED_I2C_HZ` 到 `100000UL` 再试 |
-| 烧录报 `Failed to connect to ESP32` | 按住 BOOT 键直到开始写入；换数据线；换 USB 口；把 `FQBN` 里的 `UploadSpeed` 降到 `UploadSpeed=115200` |
+| 烧录报 `Failed to connect to ESP32: No serial data received` | 说明串口通了但板子没进下载模式：**按住 BOOT 键直到出现 `Writing at 0x...` 再松开**；仍不行就手动进下载模式（按住 BOOT → 点按一下 EN/RST → 松开 BOOT），再跑 `./scripts/flash_manual.sh`（整片烧 `merged.bin`，115200，不做自动复位）；另外先拔掉 OLED 排除接线短路/拉低供电，换数据线、换 USB 口 |
 | ILI9341 全白 / 全黑但串口正常 | 检查 VCC/GND/背光 LED；`TFT_RST` 是否正确；**降低 SPI 频率**：`config.h` 里 `TFT_SPI_FREQUENCY` 改为 `20000000UL` 再试（杜邦线长时常见花屏） |
 | ILI9341 颜色反了（像底片） | 在 `hud_ui.cpp` 的 `begin()` 里 `tft_.begin(...)` 后加一行 `tft_.invertDisplay(true);` |
 | ILI9341 文字倒立 / 竖屏 | `config.h` 中 `TFT_ROTATION` 在 `1` 和 `3` 之间切换 |
