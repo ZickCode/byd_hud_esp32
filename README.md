@@ -1,0 +1,222 @@
+# BYD HUD ESP32
+
+车机 App（经典蓝牙 SPP 客户端）→ ESP32（SPP 服务端，设备名 `BYD-HUD-SPP`）→ 解析 16 字节定长帧 → **0.96 寸 OLED**（或 2.4 寸 TFT 彩屏）显示车速 / 挡位 / 电量 / 续航。
+
+- 开发板：ESP32-WROOM-32 DevKit（经典蓝牙 SPP 只有初代 ESP32 支持，S3/C3 不行）
+- 屏幕（二选一，`config.h` 一个宏切换）：
+  - **SSD1306 0.96 寸 I2C OLED 128x64 单色** —— 当前默认，4 根线，ESP32 套件配屏
+  - ILI9341 320x240 SPI TFT 彩屏（2.4/2.8 寸）—— 同时保留，原有代码不动
+- 协议：与车机端 App 完全一致，见 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)（16 字节帧 + CRC16-CCITT-FALSE，默认 10 Hz）
+
+## 目录结构
+
+```
+byd_hud_esp32/
+├── firmware/byd_hud_display/     # Arduino 固件（arduino-cli / Arduino IDE 均可编译）
+│   ├── byd_hud_display.ino       # 主程序：蓝牙 SPP 收帧、超时清屏、串口日志
+│   ├── protocol.h / protocol.cpp # 帧协议 + 滑动重同步字节流解析器
+│   ├── hud_ui.h                  # 界面统一接口（HudState / HudUi），编译期选后端
+│   ├── hud_ui_oled.cpp           # SSD1306 128x64 OLED 界面（单色紧凑布局）
+│   ├── hud_ui.cpp                # ILI9341 320x240 彩屏界面（七段数码管 + 彩色分区）
+│   └── config.h                  # 屏幕选择、引脚、旋转、频率、超时等全部可调参数
+├── scripts/
+│   ├── build.sh                  # 编译
+│   ├── flash.sh                  # 编译并烧录（自动探测串口）
+│   └── monitor.sh                # 串口监视器 115200
+├── tests/protocol_test.cpp       # 协议解析主机端单测（10 项，已通过）
+├── docs/PROTOCOL.md              # 帧协议说明
+└── build/                        # 编译产物（已 gitignore）
+```
+
+## 硬件接线
+
+### 0.96 寸 OLED（SSD1306 128x64 I2C 4 针，当前默认）
+
+| OLED 引脚 | ESP32 GPIO | 说明 |
+|---|---|---|
+| GND | GND | 共地 |
+| VCC | 3.3V | 统一接 3.3V 最稳妥（部分模块标 3.3–5V，但逻辑按 3.3V 用） |
+| SCL | GPIO22 | ESP32 硬件 I2C SCL（默认引脚，可改 `OLED_SCL`） |
+| SDA | GPIO21 | ESP32 硬件 I2C SDA（默认引脚，可改 `OLED_SDA`） |
+
+- 4 针模块没有 RESET 脚，驱动用软件复位，不需要额外接线；
+- 上电自动探测 I2C 地址 `0x3C`（多数）和 `0x3D`，不用手动改；
+- 串口会打印 `[OLED] SSD1306 128x64 at 0x3C ready`；如果显示 `not found` 见下方常见问题（蓝牙仍会正常收帧，只是不显示）。
+
+### ILI9341 320x240 SPI TFT（可选，`HUD_DISPLAY` 改成 `HUD_DISPLAY_ILI9341` 时生效）
+
+| ILI9341 模块 | ESP32 GPIO | 说明 |
+|---|---|---|
+| VCC | 3.3V | 模块逻辑为 3.3V；带 LDO 的模块 VCC 可接 5V，但不要给信号脚灌 5V |
+| GND | GND | 必须共地 |
+| CS | GPIO5 | 片选 |
+| RESET | GPIO4 | 复位；不接时把 `TFT_RST` 改为 `-1` |
+| DC (RS) | GPIO27 | 命令 / 数据选择 |
+| SDI (MOSI) | GPIO23 | 硬件 VSPI MOSI |
+| SCK (CLK) | GPIO18 | 硬件 VSPI SCK |
+| SDO (MISO) | GPIO19 | 可不接（仅读屏用） |
+| LED (BL) | GPIO32 | 背光；模块 LED 直连 3.3V 时把 `TFT_BL` 改为 `-1` |
+| T_CLK / T_CS / T_DIN / T_DO / T_IRQ | 不接 | 触摸引脚，本项目不用 |
+
+> 所有引脚都定义在 `firmware/byd_hud_display/config.h`，改线只需改那里。
+> 供电提示：用开发板 3.3V 给屏幕供电即可；ILI9341 若出现屏幕发白、ESP32 反复重启，说明 3.3V 被拉低，换独立 3.3V 稳压或给带 LDO 的模块 VCC 接 5V（逻辑仍是 3.3V），OLED 同理换短线/换 3.3V 来源。
+
+### 切换屏幕
+
+只改 `firmware/byd_hud_display/config.h` 这一行，另一块屏的引脚配置保持不动：
+
+```c
+#define HUD_DISPLAY HUD_DISPLAY_SSD1306   // 0.96 寸 OLED（默认）
+// 换 2.4 寸彩屏时改成：#define HUD_DISPLAY HUD_DISPLAY_ILI9341
+```
+
+改完重新 `./scripts/build.sh`（或 `flash.sh`）即可。两种配置都已实测编译通过。
+
+## 屏幕界面
+
+### 0.96 寸 OLED 128x64（默认）
+
+```
+┌──────────────────────────────┐
+│ ● 蓝牙已连接         10Hz    │  ← 状态栏：空心圈=等待 / 实心圈=已连接；右侧 测试通道 / ADB恢复中 角标或 Hz
+├──────────────────────────────┤
+│  ▊▊ ▊▊        ┌───────────┐  │
+│  ▊▊ ▊▊        │     D     │  │  ← 左侧七段数码管车速（22x36/位），右侧挡位方框（字母 3 倍大）
+│  ▊▊ ▊▊        └───────────┘  │
+│  km/h  ▮▮▮▯ 78%     420 km   │  ← km/h + 电池图标&百分比 + 右对齐续航
+└──────────────────────────────┘
+```
+
+- 中文字体用 U8g2 `wqy12`：状态栏「等待蓝牙连接 / 已连接 无数据 / 蓝牙已连接 / 已连接」，「测试通道」「ADB恢复中」为白底黑字角标（角标出现时状态文字缩短为「已连接」，避免挤压）；
+- 车速大字为自绘七段数码管，前导零隐藏（88 显示「 88」），无效/超时显示三个「-」；挡位未知显示「-」；
+- 电量：电池图标内部按 0–100% 填充 12 像素宽的格子 + 百分比数字；续航「420 km」右对齐；
+- 单色 1-bit：屏幕内容先画进 1KB 显存，**只有内容变化时才 `display()` 刷屏**（I2C 400kHz 整帧约 25ms），不变化不占 I2C 总线；数码管、挡位、电量、续航各自按缓存比较后局部重画；
+- 未检测到 OLED 时只打日志、不刷屏，其余功能照常。
+
+### ILI9341 320x240 彩屏（`HUD_DISPLAY_ILI9341` 时）
+
+```
+┌──────────────────────────────────────────────────────┐
+│ ● 蓝牙已连接                  10 Hz  [测试通道]      │  ← 状态栏：连接状态 / 有效帧率 / 模式角标
+├───────────────────────────────────┬──────────────────┤
+│  车速                             │  ┌────────────┐  │
+│   ██  ██  ██   ← 七段数码管车速    │  │     D      │  │  ← 挡位方框 P绿 / R红 / N青 / D琥珀
+│                                   │  └────────────┘  │
+│   km/h                            │  电量             │
+│                                   │            78%   │
+│                                   │  ▓▓▓▓▓▓▓▓▓▓░░    │  ← 电量条（≤15% 变红）
+│                                   │  续航             │
+│                                   │          420 km  │
+└───────────────────────────────────┴──────────────────┘
+```
+
+两块屏共享的行为（与 `docs/PROTOCOL.md` 约定一致）：
+
+- 收到 `flags.bit0=0` 的无效帧，立刻显示 `--` / `-`，不保留旧值；
+- 超过 **300 ms** 没有有效帧，同样清空（防止蓝牙断连/对端停发后 HUD 卡在旧车速）；
+- 蓝牙断开自动回到「等待连接」状态并清空，重连后无需重启 ESP32；
+- 测试通道帧（`flags.bit1=1`）显示「测试通道」角标；`flags.bit2=1` 显示「ADB恢复中」角标；
+- 界面最高 20 fps，按区域脏检测只重绘变化部分，不阻塞 100 Hz 收帧。
+
+## 环境与烧录（本机已配置好）
+
+本机已安装并验证：
+
+| 组件 | 版本 | 位置 |
+|---|---|---|
+| arduino-cli | 1.6.1 | `~/.local/bin/arduino-cli` |
+| esp32 Arduino core | 4.0.0 | `~/Library/Arduino15/packages/esp32` |
+| Adafruit SSD1306 | 2.5.18 | `~/Documents/Arduino/libraries` |
+| Adafruit ILI9341 | 1.7.1 | 同上 |
+| Adafruit GFX Library | 2.0.1 | 同上 |
+| U8g2_for_Adafruit_GFX | 1.8.0 | 同上（中文字库 `u8g2_font_wqy12_t_gb2312`） |
+
+编译结果（两种屏都已编译通过，无警告）：
+
+| 配置 | Flash | 静态 RAM |
+|---|---|---|
+| `HUD_DISPLAY_SSD1306`（当前默认） | 1,332,725 字节（42%） | 43,776 字节（13%） |
+| `HUD_DISPLAY_ILI9341` | 1,333,821 字节（42%） | 43,848 字节（13%） |
+
+因固件超过默认 1.2 MB APP 分区，脚本固定使用 `PartitionScheme=huge_app`（3 MB APP 分区），不需要手动改分区。
+
+常用命令（在项目根目录）：
+
+```bash
+./scripts/build.sh            # 只编译（按 config.h 当前 HUD_DISPLAY）
+./scripts/flash.sh            # 编译并烧录（自动探测 /dev/cu.* 串口）
+./scripts/flash.sh /dev/cu.wchusbserialXXXX   # 手动指定串口
+./scripts/monitor.sh          # 串口监视器 115200，Ctrl-C 退出
+```
+
+如果电脑上没有任何 Arduino 环境，重装只需：
+
+```bash
+brew install arduino-cli   # 或下载官方二进制放到 ~/.local/bin
+arduino-cli config init
+arduino-cli config add board_manager.additional_urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
+arduino-cli core update-index && arduino-cli core install esp32:esp32
+arduino-cli lib install "Adafruit SSD1306" "Adafruit ILI9341" "Adafruit GFX Library" "U8g2_for_Adafruit_GFX"
+```
+
+> 也可以用 Arduino IDE 打开 `firmware/byd_hud_display/byd_hud_display.ino`：开发板选 **ESP32 Dev Module**，Partition Scheme 选 **Huge APP (3MB No OTA/1MB SPIFFS)**，装好上面库后直接上传。
+
+协议解析主机端单测（不需要硬件）：
+
+```bash
+clang++ -std=c++17 -Wall -Wextra -I firmware/byd_hud_display \
+    tests/protocol_test.cpp firmware/byd_hud_display/protocol.cpp -o /tmp/protocol_test && /tmp/protocol_test
+# 输出：all protocol tests passed
+```
+
+## 到货后的首次联调清单
+
+1. **断电接 OLED（4 根线）**：GND→GND，VCC→3.3V，SCL→GPIO22，SDA→GPIO21（上表）；用 ILI9341 彩屏则按彩屏表接并把 `HUD_DISPLAY` 切到 `HUD_DISPLAY_ILI9341`；
+2. **烧录**：插上「能传数据」的 USB 线（不是只能充电的线），运行 `./scripts/flash.sh`。
+   - 看到 `Connecting...` 卡住时：按住开发板 **BOOT** 键 1~2 秒再松开，或检查 USB 转串口驱动（CH340 / CP2102，macOS 一般免驱）；
+3. **看日志与屏幕**：`./scripts/monitor.sh`，正常应看到：
+   ```
+   [BYD-HUD] boot
+   [OLED] SSD1306 128x64 at 0x3C ready
+   [BYD-HUD] display: SSD1306 128x64 OLED (I2C)
+   [BYD-HUD] Bluetooth SPP "BYD-HUD-SPP" started, waiting for client...
+   ```
+   屏幕此时应显示：空心圆 +「等待蓝牙连接」、车速三个 `-`、挡位方框 `-`、电量/续航 `--`；
+4. **手机测试通道**：手机装原工程的 `BYD-HUD-Bridge-v1.8.7-debug.apk`（或最新 debug 包），打开「测试通道」→ 蓝牙设备管理 → 扫描并连接 `BYD-HUD-SPP`（首次会弹系统配对框，ESP32 端 Just Works 免 PIN；老设备兼容 PIN `1234`）；
+5. 连接成功后状态变实心圆 +「已连接」并出现白底「测试通道」角标，拖动车速滑块 / 打开自动扫频，车速数码管、挡位、电量、续航应实时变化；断开连接或停发后 300 ms 内全部回到 `-` / `--`；
+6. **车机实连**：车机装同一个 APK，配对并连接 `BYD-HUD-SPP`，确认屏幕能跟车况变化；
+7. 方向不对：OLED 把 `config.h` 里 `OLED_ROTATE` 在 `0` / `2` 之间切换；ILI9341 把 `TFT_ROTATION` 在 `1` / `3` 之间切换，然后重新烧录。
+
+串口每秒打印一行状态，便于排查链路：
+
+```
+[HUD] link=1 ok=1234 inv=0 bad=0 gap=0 10Hz | 88.6 km/h gear=D soc=78% range=420 km [TEST]
+[HUD] link=1 ok=1245 inv=11 bad=0 gap=0 0Hz | no valid data (show --)
+```
+
+字段：`link` 蓝牙是否已连接、`ok` 校验通过总帧数、`inv` 其中无效帧数、`bad` 重同步/校验失败次数、`gap` 序号不连续次数（丢帧）、`Hz` 最近 1 秒有效帧数。
+
+## 常见问题
+
+| 现象 | 排查 |
+|---|---|
+| OLED 全黑不亮，串口出现 `[OLED] SSD1306 not found` | 查 4 根线是否接错位（SDA=GPIO21、SCL=GPIO22 最容易反）、VCC 是否 3.3V、GND 是否共地；代码会自动试 `0x3C` / `0x3D`；杜邦线太长把 `OLED_I2C_HZ` 从 `400000UL` 降到 `100000UL`；若屏背面丝印是 SH1106（不是 SSD1306）需换 SH110X 库，发我丝印 |
+| OLED 画面倒置 | `config.h` 的 `OLED_ROTATE` 在 `0` 和 `2` 之间切换（128x64 该库只支持这两种旋转） |
+| OLED 只亮一部分 / 花屏 | 多数是供电或接触问题：换短线、换 3.3V 来源；降低 `OLED_I2C_HZ` 到 `100000UL` 再试 |
+| 烧录报 `Failed to connect to ESP32` | 按住 BOOT 键直到开始写入；换数据线；换 USB 口；把 `FQBN` 里的 `UploadSpeed` 降到 `UploadSpeed=115200` |
+| ILI9341 全白 / 全黑但串口正常 | 检查 VCC/GND/背光 LED；`TFT_RST` 是否正确；**降低 SPI 频率**：`config.h` 里 `TFT_SPI_FREQUENCY` 改为 `20000000UL` 再试（杜邦线长时常见花屏） |
+| ILI9341 颜色反了（像底片） | 在 `hud_ui.cpp` 的 `begin()` 里 `tft_.begin(...)` 后加一行 `tft_.invertDisplay(true);` |
+| ILI9341 文字倒立 / 竖屏 | `config.h` 中 `TFT_ROTATION` 在 `1` 和 `3` 之间切换 |
+| 手机搜不到 `BYD-HUD-SPP` | 确认烧录的是初代 ESP32 开发板（S3/C3 无经典蓝牙）；手机蓝牙已开；先把之前配对的同名设备「取消配对/忽略」再重新扫描 |
+| 连上但屏幕一直 `--` | 看串口 `ok` 是否增加：`ok` 不增 → 车机/手机没连上或发的不是这套协议的帧；`inv` 增 → 对方发的是无效帧（ADB 掉线或不在测试通道）；`bad` 增 → 线路干扰/协议版本不一致 |
+| 车速跳变或有延迟 | 正常串口日志 `gap` 应为 0；`gap` 持续增加检查手机/车机端发送队列是否阻塞；蓝牙未连接时 App 会降到 1 Hz 属正常 |
+
+## 与原参考固件的差异
+
+原工程 `byd-hud-bridge/esp32/byd_hud_spp/byd_hud_spp.ino` 是「串口打印验证版」。本工程在其基础上：
+
+- 增加两套显示后端并共用一套接口：0.96 寸 SSD1306 128x64 OLED（单色紧凑 HUD）与 ILI9341 320x240 彩屏（七段数码管 + 彩色分区）；
+- 解析器改为滑动窗口重同步（CRC 失败或帧尾不符时只滑动 1 字节继续找 `AA 55`，不会把嵌在坏帧里的真帧一起丢掉），并补充 10 项主机端单测；
+- 蓝牙断开/重连自动复位解析状态与显示；界面按区域脏检测重绘，限帧 20 fps；OLED 按需整帧刷屏、自动探测 I2C 地址；
+- 配对兼容 esp32 core 4.x：显式开启 SSP（Just Works 免 PIN）并设置 PIN `1234` 兼容传统配对；
+- 协议细节、超时、引脚、旋转方向全部集中在 `config.h` / `docs/PROTOCOL.md`，换屏只改 `HUD_DISPLAY` 一行。
