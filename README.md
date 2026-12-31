@@ -1,19 +1,36 @@
 # BYD HUD ESP32
 
-车机 App（经典蓝牙 SPP 客户端）→ ESP32（SPP 服务端，设备名 `BYD-HUD-SPP`）→ 解析 16 字节定长帧 → **0.96 寸 OLED**（或 2.4 寸 TFT 彩屏）显示车速 / 挡位 / 电量 / 续航。
+车机 App → ESP32（BLE 外设，设备名 `BYD-HUD-BLE`；或经典蓝牙 SPP 设备名 `BYD-HUD-SPP`）→ 解析 16 字节定长帧 → **0.96 寸 OLED**（或 2.4 寸 TFT 彩屏）显示车速 / 挡位 / 电量 / 续航。
 
-- 开发板：ESP32-WROOM-32 DevKit（经典蓝牙 SPP 只有初代 ESP32 支持，S3/C3 不行）
+- 开发板：ESP32-WROOM-32（CP2102 版）等；**BLE 全系列 ESP32 都支持**，经典蓝牙 SPP 只有初代 ESP32 支持（S3/C3/C6 不行）
+- 蓝牙链路（编译期二选一，`config.h` 一个宏切换，**默认 BLE**）：
+  - **BLE（默认）**：Nordic UART 风格 GATT，无需配对，设备名 `BYD-HUD-BLE`，对接见 [`docs/PROTOCOL_BLE.md`](docs/PROTOCOL_BLE.md)
+  - 经典蓝牙 SPP：保留原实现，设备名 `BYD-HUD-SPP`，改宏重新打包即可切回
 - 屏幕（二选一，`config.h` 一个宏切换）：
   - **SSD1306 0.96 寸 I2C OLED 128x64 单色** —— 当前默认，4 根线，ESP32 套件配屏
   - ILI9341 320x240 SPI TFT 彩屏（2.4/2.8 寸）—— 同时保留，原有代码不动
-- 协议：与车机端 App 完全一致，见 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)（16 字节帧 + CRC16-CCITT-FALSE，默认 10 Hz）
+- 协议：载荷与车机端 App 完全一致，见 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)（16 字节帧 + CRC16-CCITT-FALSE，默认 10 Hz），BLE / SPP 共用同一套解析
+
+## 蓝牙链路：BLE（默认）与经典蓝牙 SPP 切换
+
+`firmware/byd_hud_display/config.h`：
+
+```c
+#define BT_TRANSPORT BT_TRANSPORT_BLE      // 默认：低功耗蓝牙，设备名 BYD-HUD-BLE
+// 切回经典蓝牙 SPP：#define BT_TRANSPORT BT_TRANSPORT_CLASSIC   // 设备名 BYD-HUD-SPP，仅初代 ESP32 可用
+```
+
+- BLE 模式走 Nordic UART Service（`6e400001-...` 服务，`6e400002-...` 为 App 写入特征，`6e400003-...` 为 Notify 保留特征），无需配对/绑定，断开后自动重新广播；每次写入推荐 16 字节整帧（默认 ATT MTU 20 字节有效载荷刚好一帧），10 Hz。
+- 完整 GATT 表、Android（Kotlin）扫描/连接/串行写入示例、排障见 **[`docs/PROTOCOL_BLE.md`](docs/PROTOCOL_BLE.md)**。
+- 蓝牙层已抽成 `bt_link.h/.cpp`（编译期选择实现），帧解析、超时清屏、界面代码与传输方式无关；串口日志格式不变，启动行会显示当前模式 `Bluetooth BLE (NUS) "BYD-HUD-BLE"` 或 `Bluetooth Classic SPP "BYD-HUD-SPP"`。
 
 ## 目录结构
 
 ```
 byd_hud_esp32/
 ├── firmware/byd_hud_display/     # Arduino 固件（arduino-cli / Arduino IDE 均可编译）
-│   ├── byd_hud_display.ino       # 主程序：蓝牙 SPP 收帧、超时清屏、串口日志
+│   ├── byd_hud_display.ino       # 主程序：蓝牙收帧、超时清屏、串口日志
+│   ├── bt_link.h / bt_link.cpp   # 蓝牙传输层：BLEStream(NUS) / BluetoothSerial(SPP) 编译期二选一
 │   ├── protocol.h / protocol.cpp # 帧协议 + 滑动重同步字节流解析器
 │   ├── hud_ui.h                  # 界面统一接口（HudState / HudUi），编译期选后端
 │   ├── hud_ui_oled.cpp           # SSD1306 128x64 OLED 界面（单色紧凑布局）
@@ -22,9 +39,11 @@ byd_hud_esp32/
 ├── scripts/
 │   ├── build.sh                  # 编译
 │   ├── flash.sh                  # 编译并烧录（自动探测串口）
+│   ├── flash_manual.sh           # 兜底烧录：手动下载模式 + merged.bin @0x0, 115200
 │   └── monitor.sh                # 串口监视器 115200
 ├── tests/protocol_test.cpp       # 协议解析主机端单测（10 项，已通过）
-├── docs/PROTOCOL.md              # 帧协议说明
+├── docs/PROTOCOL.md              # 帧协议说明（载荷）
+├── docs/PROTOCOL_BLE.md          # BLE GATT 传输规范 + Android 对接示例
 └── build/                        # 编译产物（已 gitignore）
 ```
 
@@ -136,17 +155,20 @@ byd_hud_esp32/
 
 | 配置 | Flash | 静态 RAM |
 |---|---|---|
-| `HUD_DISPLAY_SSD1306`（当前默认） | 1,332,725 字节（42%） | 43,776 字节（13%） |
-| `HUD_DISPLAY_ILI9341` | 1,333,821 字节（42%） | 43,848 字节（13%） |
+| BLE + `SSD1306`（当前默认） | 1,395,137 字节（44%） | 44,232 字节（13%） |
+| 经典 SPP + `SSD1306` | 1,332,973 字节（42%） | 43,776 字节（13%） |
+
+> 切到 ILI9341 彩屏约多 1 KB，两种蓝牙链路 × 两种屏均已编译验证通过。
 
 因固件超过默认 1.2 MB APP 分区，脚本固定使用 `PartitionScheme=huge_app`（3 MB APP 分区），不需要手动改分区。
 
 常用命令（在项目根目录）：
 
 ```bash
-./scripts/build.sh            # 只编译（按 config.h 当前 HUD_DISPLAY）
+./scripts/build.sh            # 只编译（按 config.h 当前 HUD_DISPLAY / BT_TRANSPORT）
 ./scripts/flash.sh            # 编译并烧录（自动探测 /dev/cu.* 串口）
-./scripts/flash.sh /dev/cu.wchusbserialXXXX   # 手动指定串口
+./scripts/flash.sh /dev/cu.wchusbserialXXXX   # 手动指定串口（CP2102 常见 /dev/cu.SLAB_USBtoUART 或 /dev/cu.usbserial-xxxx）
+./scripts/flash_manual.sh     # 自动下载不灵时的兜底：手动进下载模式后整片烧 merged.bin
 ./scripts/monitor.sh          # 串口监视器 115200，Ctrl-C 退出
 ```
 
@@ -180,12 +202,13 @@ clang++ -std=c++17 -Wall -Wextra -I firmware/byd_hud_display \
    [BYD-HUD] boot
    [OLED] SSD1306 128x64 at 0x3C ready
    [BYD-HUD] display: SSD1306 128x64 OLED (I2C)
-   [BYD-HUD] Bluetooth SPP "BYD-HUD-SPP" started, waiting for client...
+   [BYD-HUD] Bluetooth BLE (NUS) "BYD-HUD-BLE" started, waiting for client...
    ```
+   （经典 SPP 模式最后一行是 `Bluetooth Classic SPP "BYD-HUD-SPP" started...`）
    屏幕此时应显示：空心圆 +「等待蓝牙连接」、车速三个 `-`、挡位方框 `-`、电量/续航 `--`；
-4. **手机测试通道**：手机装原工程的 `BYD-HUD-Bridge-v1.8.7-debug.apk`（或最新 debug 包），打开「测试通道」→ 蓝牙设备管理 → 扫描并连接 `BYD-HUD-SPP`（首次会弹系统配对框，ESP32 端 Just Works 免 PIN；老设备兼容 PIN `1234`）；
-5. 连接成功后状态变实心圆 +「已连接」并出现白底「测试通道」角标，拖动车速滑块 / 打开自动扫频，车速数码管、挡位、电量、续航应实时变化；断开连接或停发后 300 ms 内全部回到 `-` / `--`；
-6. **车机实连**：车机装同一个 APK，配对并连接 `BYD-HUD-SPP`，确认屏幕能跟车况变化；
+4. **BLE 链路验证**：先用手机 **nRF Connect** 扫 `BYD-HUD-BLE`（按 NUS 服务 UUID 过滤更准），连上后向 RX 特征 `6e400002-b5a3-f393-e0a9-e50e24dcca9e` 写一条 16 字节测试帧（格式见 `docs/PROTOCOL.md`，BLE 侧细节见 `docs/PROTOCOL_BLE.md`）；串口 `ok` 计数增长、屏幕数字更新即通；
+5. **车机 App 测试通道**：用改好 BLE 的 `BYD-HUD-Bridge`（App 侧默认 BLE、可切换经典蓝牙）连 `BYD-HUD-BLE`；无需系统配对弹框。连接成功后状态变实心圆 +「已连接」，测试通道出现白底「测试通道」角标，车速数码管、挡位、电量、续航应实时变化；断开或停发后 300 ms 内全部回到 `-` / `--`；
+6. **车机实连**：车机装同一个 APK 连 `BYD-HUD-BLE`，确认屏幕能跟车况变化；需要验证经典 SPP 时把 `config.h` 的 `BT_TRANSPORT` 改成 `BT_TRANSPORT_CLASSIC` 重新烧录，App 侧切到经典蓝牙连 `BYD-HUD-SPP`；
 7. 方向不对：OLED 把 `config.h` 里 `OLED_ROTATE` 在 `0` / `2` 之间切换；ILI9341 把 `TFT_ROTATION` 在 `1` / `3` 之间切换，然后重新烧录。
 
 串口每秒打印一行状态，便于排查链路：
@@ -208,7 +231,10 @@ clang++ -std=c++17 -Wall -Wextra -I firmware/byd_hud_display \
 | ILI9341 全白 / 全黑但串口正常 | 检查 VCC/GND/背光 LED；`TFT_RST` 是否正确；**降低 SPI 频率**：`config.h` 里 `TFT_SPI_FREQUENCY` 改为 `20000000UL` 再试（杜邦线长时常见花屏） |
 | ILI9341 颜色反了（像底片） | 在 `hud_ui.cpp` 的 `begin()` 里 `tft_.begin(...)` 后加一行 `tft_.invertDisplay(true);` |
 | ILI9341 文字倒立 / 竖屏 | `config.h` 中 `TFT_ROTATION` 在 `1` 和 `3` 之间切换 |
-| 手机搜不到 `BYD-HUD-SPP` | 确认烧录的是初代 ESP32 开发板（S3/C3 无经典蓝牙）；手机蓝牙已开；先把之前配对的同名设备「取消配对/忽略」再重新扫描 |
+| 手机 / 车机搜不到 `BYD-HUD-BLE`（BLE 模式） | 确认固件是 BLE 模式（串口启动日志 `Bluetooth BLE (NUS)`）；确认是 BLE 扫描而非经典蓝牙扫描；Android 12+ 检查 `BLUETOOTH_SCAN` 权限、Android 11 及以下检查定位权限与定位开关；距离拉近重试；先用 nRF Connect 确认硬件在广播 |
+| BLE 连上但 `ok` 不增 | App 写到了 TX 特征（只读/Notify，写不进）；确认写入 RX 特征 `6e400002-...`；确认 GATT 写是串行执行（BLE 同时只允许一个操作） |
+| BLE 数据正常但断续 / 跳变 | App 增加发送队列并串行写 GATT，10 Hz 每条 16 字节；队列满丢最旧帧；见 `docs/PROTOCOL_BLE.md` 第 4 节 |
+| 手机搜不到 `BYD-HUD-SPP`（经典模式） | 确认烧录的是初代 ESP32 开发板（S3/C3/C6 无经典蓝牙）且 `BT_TRANSPORT` 为 `CLASSIC`；手机蓝牙已开；先把之前配对的同名设备「取消配对/忽略」再重新扫描 |
 | 连上但屏幕一直 `--` | 看串口 `ok` 是否增加：`ok` 不增 → 车机/手机没连上或发的不是这套协议的帧；`inv` 增 → 对方发的是无效帧（ADB 掉线或不在测试通道）；`bad` 增 → 线路干扰/协议版本不一致 |
 | 车速跳变或有延迟 | 正常串口日志 `gap` 应为 0；`gap` 持续增加检查手机/车机端发送队列是否阻塞；蓝牙未连接时 App 会降到 1 Hz 属正常 |
 
@@ -217,6 +243,7 @@ clang++ -std=c++17 -Wall -Wextra -I firmware/byd_hud_display \
 原工程 `byd-hud-bridge/esp32/byd_hud_spp/byd_hud_spp.ino` 是「串口打印验证版」。本工程在其基础上：
 
 - 增加两套显示后端并共用一套接口：0.96 寸 SSD1306 128x64 OLED（单色紧凑 HUD）与 ILI9341 320x240 彩屏（七段数码管 + 彩色分区）；
+- 蓝牙传输层抽象为 `bt_link.h/.cpp`：默认 BLE（`BLEStream` / Nordic UART Service，设备名 `BYD-HUD-BLE`），保留经典蓝牙 SPP（`BluetoothSerial`，设备名 `BYD-HUD-SPP`）由 `BT_TRANSPORT` 宏编译期切换；两种模式共用帧解析与界面；
 - 解析器改为滑动窗口重同步（CRC 失败或帧尾不符时只滑动 1 字节继续找 `AA 55`，不会把嵌在坏帧里的真帧一起丢掉），并补充 10 项主机端单测；
 - 蓝牙断开/重连自动复位解析状态与显示；界面按区域脏检测重绘，限帧 20 fps；OLED 按需整帧刷屏、自动探测 I2C 地址；
 - 配对兼容 esp32 core 4.x：显式开启 SSP（Just Works 免 PIN）并设置 PIN `1234` 兼容传统配对；

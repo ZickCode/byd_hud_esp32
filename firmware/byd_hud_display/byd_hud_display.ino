@@ -1,9 +1,13 @@
 /*
- * BYD HUD ESP32 —— 经典蓝牙 SPP 接收 + 屏幕显示
+ * BYD HUD ESP32 —— 蓝牙接收 + 屏幕显示
  *
- * 链路：车机 App（SPP 客户端） --经典蓝牙--> ESP32（SPP 服务端，设备名 BYD-HUD-SPP）
- *       -> 16 字节定长帧 + CRC16（见 protocol.h / docs/PROTOCOL.md）
- *       -> 解析车速 / 挡位 / 电量 / 续航 -> 显示到屏幕
+ * 链路：车机 App --蓝牙--> ESP32 --16 字节定长帧 + CRC16--> 解析车速/挡位/电量/续航 -> 屏幕
+ *       （帧格式见 protocol.h / docs/PROTOCOL.md）
+ *
+ * 蓝牙二选一，在 config.h 的 BT_TRANSPORT 里切换（默认 BLE）：
+ *   - BT_TRANSPORT_BLE     : 低功耗蓝牙，Nordic UART 服务（设备名 BYD-HUD-BLE）
+ *                            初代 ESP32 / S3 / C3 / C6 都能用，App 侧对接见 docs/PROTOCOL_BLE.md
+ *   - BT_TRANSPORT_CLASSIC : 经典蓝牙 SPP（设备名 BYD-HUD-SPP），仅初代 ESP32 支持
  *
  * 屏幕二选一，在 config.h 的 HUD_DISPLAY 里切换（默认 SSD1306）：
  *   - HUD_DISPLAY_SSD1306 : 0.96 寸 I2C OLED 128x64 单色（多数 ESP32 套件配屏）
@@ -16,13 +20,13 @@
  */
 
 #include <Arduino.h>
-#include <BluetoothSerial.h>
 
+#include "bt_link.h"
 #include "config.h"
 #include "hud_ui.h"
 #include "protocol.h"
 
-BluetoothSerial SerialBT;
+BtLink bt;
 FrameParser parser;
 HudUi ui;
 
@@ -109,16 +113,11 @@ void setup() {
   Serial.println(F("[BYD-HUD] display: ILI9341 320x240 TFT (SPI)"));
 #endif
 
-  // 配对设置（esp32 core 4.x 默认两项都不开，不设的话对端发起配对会被直接拒绝）：
-  //   enableSSP()  -> 支持 Secure Simple Pairing「Just Works」，手机/车机弹框点配对即可，无需输入 PIN
-  //   setPin("1234") -> 兼容只支持传统 PIN 配对的设备（如老车机）
-  SerialBT.enableSSP();
-  SerialBT.setPin("1234");
-
-  if (!SerialBT.begin(BT_DEVICE_NAME)) {
-    Serial.println(F("[BYD-HUD] ERROR: BluetoothSerial.begin failed"));
+  if (!bt.begin()) {
+    Serial.println(F("[BYD-HUD] ERROR: Bluetooth start failed"));
   } else {
-    Serial.printf("[BYD-HUD] Bluetooth SPP \"%s\" started, waiting for client...\n", BT_DEVICE_NAME);
+    Serial.printf("[BYD-HUD] Bluetooth %s \"%s\" started, waiting for client...\n",
+                  bt.modeName(), bt.deviceName());
   }
 
   const uint32_t now = millis();
@@ -129,7 +128,7 @@ void loop() {
   const uint32_t now = millis();
 
   // ---- 1) 蓝牙连接状态变化 ----
-  const bool up = SerialBT.hasClient();
+  const bool up = bt.connected();
   if (up != linkUp) {
     linkUp = up;
     if (linkUp) {
@@ -140,10 +139,10 @@ void loop() {
     }
   }
 
-  // ---- 2) 读取并解析 SPP 字节流（每次循环最多处理 512 字节，防止饿死界面）----
+  // ---- 2) 读取并解析蓝牙字节流（每次循环最多处理 512 字节，防止饿死界面）----
   int budget = 512;
-  while (budget-- > 0 && SerialBT.available() > 0) {
-    const int c = SerialBT.read();
+  while (budget-- > 0 && bt.available() > 0) {
+    const int c = bt.read();
     if (c < 0) break;
     parser.push((uint8_t)c);
     HudFrame f;

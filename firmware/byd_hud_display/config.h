@@ -1,15 +1,22 @@
 #pragma once
 // ============================================================
 // BYD HUD ESP32 —— 硬件与运行参数
-// 开发板：ESP32-WROOM-32 DevKit（经典蓝牙 SPP 仅初代 ESP32 支持，S2/S3/C3 不行）
+// 开发板：ESP32-WROOM-32(CP2102) 等；经典蓝牙 SPP 仅初代 ESP32 支持，BLE 全系列 ESP32 都支持
+// 蓝牙：  编译期二选一，见下方 BT_TRANSPORT（默认 BLE，可切经典 SPP）
 // 屏幕：  二选一，见下方 HUD_DISPLAY
 //   - ILI9341 320x240 SPI TFT 彩屏（2.4/2.8 寸）
 //   - SSD1306 128x64 I2C OLED 单色屏（0.96 寸，多数 ESP32 套件配屏）
 // ============================================================
 
-// ---------- 经典蓝牙 SPP ----------
-// 与车机端 APP「蓝牙设备管理」里扫描到的名字保持一致
+// ---------- 蓝牙链路选择（编译期二选一，改这一行重新打包即可切换）----------
+#define BT_TRANSPORT_CLASSIC 1  // 经典蓝牙 SPP：仅初代 ESP32 支持（S3/C3/C6 没有）
+#define BT_TRANSPORT_BLE     2  // 低功耗蓝牙 BLE（Nordic UART 服务）：初代 ESP32 / S3 / C3 / C6 均支持
+#define BT_TRANSPORT BT_TRANSPORT_BLE
+
+// 经典蓝牙 SPP 设备名（与车机端 APP「蓝牙设备管理」里扫描到的名字保持一致）
 #define BT_DEVICE_NAME "BYD-HUD-SPP"
+// BLE 广播设备名（建议 <= 29 字节；改它时车机 App 里的扫描过滤也要同步改）
+#define BLE_DEVICE_NAME "BYD-HUD-BLE"
 
 // ---------- 显示屏选择 ----------
 #define HUD_DISPLAY_ILI9341 1
