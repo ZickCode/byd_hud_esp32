@@ -22,7 +22,8 @@
 #define HUD_DISPLAY_ILI9341 1
 #define HUD_DISPLAY_SSD1306 2
 // 当前使用的屏幕：改这一行即可切换，另一块屏的引脚配置保持不动
-#define HUD_DISPLAY HUD_DISPLAY_SSD1306
+// 默认 ILI9341 320x240（2.4 寸彩屏）；0.96 寸 OLED 用 HUD_DISPLAY_SSD1306
+#define HUD_DISPLAY HUD_DISPLAY_ILI9341
 
 // ---------- ILI9341 接线（HUD_DISPLAY == HUD_DISPLAY_ILI9341 时生效）----------
 #define TFT_SCK    18   // 模块 SCK / CLK  （硬件 VSPI）

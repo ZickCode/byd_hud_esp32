@@ -1,14 +1,14 @@
 # BYD HUD ESP32
 
-车机 App → ESP32（BLE 外设，设备名 `BYD-HUD-BLE`；或经典蓝牙 SPP 设备名 `BYD-HUD-SPP`）→ 解析 16 字节定长帧 → **0.96 寸 OLED**（或 2.4 寸 TFT 彩屏）显示车速 / 挡位 / 电量 / 续航。
+车机 App → ESP32（BLE 外设，设备名 `BYD-HUD-BLE`；或经典蓝牙 SPP 设备名 `BYD-HUD-SPP`）→ 解析 16 字节定长帧 → **2.4 寸 ILI9341 TFT 彩屏**（或 0.96 寸 OLED）显示车速 / 挡位 / 电量 / 续航。
 
 - 开发板：ESP32-WROOM-32（CP2102 版）等；**BLE 全系列 ESP32 都支持**，经典蓝牙 SPP 只有初代 ESP32 支持（S3/C3/C6 不行）
 - 蓝牙链路（编译期二选一，`config.h` 一个宏切换，**默认 BLE**）：
   - **BLE（默认）**：Nordic UART 风格 GATT，无需配对，设备名 `BYD-HUD-BLE`，对接见 [`docs/PROTOCOL_BLE.md`](docs/PROTOCOL_BLE.md)
   - 经典蓝牙 SPP：保留原实现，设备名 `BYD-HUD-SPP`，改宏重新打包即可切回
 - 屏幕（二选一，`config.h` 一个宏切换）：
-  - **SSD1306 0.96 寸 I2C OLED 128x64 单色** —— 当前默认，4 根线，ESP32 套件配屏
-  - ILI9341 320x240 SPI TFT 彩屏（2.4/2.8 寸）—— 同时保留，原有代码不动
+  - **ILI9341 320x240 SPI TFT 彩屏（2.4/2.8 寸）** —— 当前默认，七段数码管 + 彩色分区
+  - SSD1306 0.96 寸 I2C OLED 128x64 单色 —— 同时保留，套件配屏，改宏重新打包即可切回
 - 协议：载荷与车机端 App 完全一致，见 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)（16 字节帧 + CRC16-CCITT-FALSE，默认 10 Hz），BLE / SPP 共用同一套解析
 
 ## 蓝牙链路：BLE（默认）与经典蓝牙 SPP 切换
@@ -49,7 +49,7 @@ byd_hud_esp32/
 
 ## 硬件接线
 
-### 0.96 寸 OLED（SSD1306 128x64 I2C 4 针，当前默认）
+### 0.96 寸 OLED（SSD1306 128x64 I2C 4 针，可选，`HUD_DISPLAY` 改成 `HUD_DISPLAY_SSD1306` 时生效）
 
 | OLED 引脚 | ESP32 GPIO | 说明 |
 |---|---|---|
@@ -63,7 +63,7 @@ byd_hud_esp32/
 - 上电自动探测 I2C 地址 `0x3C`（多数）和 `0x3D`，不用手动改；
 - 串口会打印 `[OLED] SSD1306 128x64 at 0x3C ready`；如果显示 `not found` 见下方常见问题（蓝牙仍会正常收帧，只是不显示）。
 
-### ILI9341 320x240 SPI TFT（可选，`HUD_DISPLAY` 改成 `HUD_DISPLAY_ILI9341` 时生效）
+### ILI9341 320x240 SPI TFT（2.4/2.8 寸，当前默认）
 
 | ILI9341 模块 | ESP32 GPIO | 说明 |
 |---|---|---|
@@ -86,15 +86,15 @@ byd_hud_esp32/
 只改 `firmware/byd_hud_display/config.h` 这一行，另一块屏的引脚配置保持不动：
 
 ```c
-#define HUD_DISPLAY HUD_DISPLAY_SSD1306   // 0.96 寸 OLED（默认）
-// 换 2.4 寸彩屏时改成：#define HUD_DISPLAY HUD_DISPLAY_ILI9341
+#define HUD_DISPLAY HUD_DISPLAY_ILI9341   // 2.4 寸彩屏（默认）
+// 换 0.96 寸 OLED 时改成：#define HUD_DISPLAY HUD_DISPLAY_SSD1306
 ```
 
 改完重新 `./scripts/build.sh`（或 `flash.sh`）即可。两种配置都已实测编译通过。
 
 ## 屏幕界面
 
-### 0.96 寸 OLED 128x64（默认）
+### 0.96 寸 OLED 128x64（`HUD_DISPLAY_SSD1306` 时）
 
 ```
 ┌──────────────────────────────┐
@@ -113,7 +113,7 @@ byd_hud_esp32/
 - 单色 1-bit：屏幕内容先画进 1KB 显存，**只有内容变化时才 `display()` 刷屏**（I2C 400kHz 整帧约 25ms），不变化不占 I2C 总线；数码管、挡位、电量、续航各自按缓存比较后局部重画；
 - 未检测到 OLED 时只打日志、不刷屏，其余功能照常。
 
-### ILI9341 320x240 彩屏（`HUD_DISPLAY_ILI9341` 时）
+### ILI9341 320x240 彩屏（默认）
 
 ```
 ┌──────────────────────────────────────────────────────┐
@@ -155,10 +155,11 @@ byd_hud_esp32/
 
 | 配置 | Flash | 静态 RAM |
 |---|---|---|
-| BLE + `SSD1306`（当前默认） | 1,395,137 字节（44%） | 44,232 字节（13%） |
+| BLE + `ILI9341`（当前默认） | 1,396,297 字节（44%） | 44,304 字节（13%） |
+| BLE + `SSD1306` | 1,395,137 字节（44%） | 44,232 字节（13%） |
 | 经典 SPP + `SSD1306` | 1,332,973 字节（42%） | 43,776 字节（13%） |
 
-> 切到 ILI9341 彩屏约多 1 KB，两种蓝牙链路 × 两种屏均已编译验证通过。
+> 两种蓝牙链路 × 两种屏均已编译验证通过。
 
 因固件超过默认 1.2 MB APP 分区，脚本固定使用 `PartitionScheme=huge_app`（3 MB APP 分区），不需要手动改分区。
 
@@ -194,22 +195,21 @@ clang++ -std=c++17 -Wall -Wextra -I firmware/byd_hud_display \
 
 ## 到货后的首次联调清单
 
-1. **断电接 OLED（4 根线）**：GND→GND，VCC→3.3V，SCL→GPIO22，SDA→GPIO21（上表）；用 ILI9341 彩屏则按彩屏表接并把 `HUD_DISPLAY` 切到 `HUD_DISPLAY_ILI9341`；
+1. **断电接 ILI9341 彩屏（默认）**：按上面彩屏表接 9 根线（VCC/GND/CS/RESET/DC/MOSI/SCK/MISO/LED→GPIO5/4/27/23/18/19/32）；用 0.96 寸 OLED 则按 OLED 表接 4 根线，并把 `HUD_DISPLAY` 改成 `HUD_DISPLAY_SSD1306`；
 2. **烧录**：插上「能传数据」的 USB 线（不是只能充电的线），运行 `./scripts/flash.sh`。
    - 看到 `Connecting...` 卡住时：按住开发板 **BOOT** 键 1~2 秒再松开，或检查 USB 转串口驱动（CH340 / CP2102，macOS 一般免驱）；
 3. **看日志与屏幕**：`./scripts/monitor.sh`，正常应看到：
    ```
    [BYD-HUD] boot
-   [OLED] SSD1306 128x64 at 0x3C ready
-   [BYD-HUD] display: SSD1306 128x64 OLED (I2C)
+   [BYD-HUD] display: ILI9341 320x240 TFT (SPI)
    [BYD-HUD] Bluetooth BLE (NUS) "BYD-HUD-BLE" started, waiting for client...
    ```
-   （经典 SPP 模式最后一行是 `Bluetooth Classic SPP "BYD-HUD-SPP" started...`）
-   屏幕此时应显示：空心圆 +「等待蓝牙连接」、车速三个 `-`、挡位方框 `-`、电量/续航 `--`；
+   （OLED 模式第二行是 `[OLED] SSD1306 128x64 at 0x3C ready` + `display: SSD1306 128x64 OLED (I2C)`；经典 SPP 模式最后一行是 `Bluetooth Classic SPP "BYD-HUD-SPP" started...`）
+   屏幕此时应显示：等待蓝牙连接、车速 `---`、挡位 `-`、电量/续航 `--`；
 4. **BLE 链路验证**：先用手机 **nRF Connect** 扫 `BYD-HUD-BLE`（按 NUS 服务 UUID 过滤更准），连上后向 RX 特征 `6e400002-b5a3-f393-e0a9-e50e24dcca9e` 写一条 16 字节测试帧（格式见 `docs/PROTOCOL.md`，BLE 侧细节见 `docs/PROTOCOL_BLE.md`）；串口 `ok` 计数增长、屏幕数字更新即通；
 5. **车机 App 测试通道**：用改好 BLE 的 `BYD-HUD-Bridge`（App 侧默认 BLE、可切换经典蓝牙）连 `BYD-HUD-BLE`；无需系统配对弹框。连接成功后状态变实心圆 +「已连接」，测试通道出现白底「测试通道」角标，车速数码管、挡位、电量、续航应实时变化；断开或停发后 300 ms 内全部回到 `-` / `--`；
 6. **车机实连**：车机装同一个 APK 连 `BYD-HUD-BLE`，确认屏幕能跟车况变化；需要验证经典 SPP 时把 `config.h` 的 `BT_TRANSPORT` 改成 `BT_TRANSPORT_CLASSIC` 重新烧录，App 侧切到经典蓝牙连 `BYD-HUD-SPP`；
-7. 方向不对：OLED 把 `config.h` 里 `OLED_ROTATE` 在 `0` / `2` 之间切换；ILI9341 把 `TFT_ROTATION` 在 `1` / `3` 之间切换，然后重新烧录。
+7. 方向不对：ILI9341 把 `config.h` 里 `TFT_ROTATION` 在 `1` / `3` 之间切换；OLED 把 `OLED_ROTATE` 在 `0` / `2` 之间切换，然后重新烧录。
 
 串口每秒打印一行状态，便于排查链路：
 
@@ -229,6 +229,7 @@ clang++ -std=c++17 -Wall -Wextra -I firmware/byd_hud_display \
 | OLED 只亮一部分 / 花屏 | 多数是供电或接触问题：换短线、换 3.3V 来源；降低 `OLED_I2C_HZ` 到 `100000UL` 再试 |
 | 烧录报 `Failed to connect to ESP32: No serial data received` | 说明串口通了但板子没进下载模式：**按住 BOOT 键直到出现 `Writing at 0x...` 再松开**；仍不行就手动进下载模式（按住 BOOT → 点按一下 EN/RST → 松开 BOOT），再跑 `./scripts/flash_manual.sh`（整片烧 `merged.bin`，115200，不做自动复位）；另外先拔掉 OLED 排除接线短路/拉低供电，换数据线、换 USB 口 |
 | ILI9341 全白 / 全黑但串口正常 | 检查 VCC/GND/背光 LED；`TFT_RST` 是否正确；**降低 SPI 频率**：`config.h` 里 `TFT_SPI_FREQUENCY` 改为 `20000000UL` 再试（杜邦线长时常见花屏） |
+| 2.4 寸屏花屏 / 颜色异常 / 分辨率不对 | 先确认屏背面丝印的控制器型号：本项目默认按 **ILI9341 320x240** 驱动；若丝印是 **ST7789（常见 240x320 或 240x240）** 或 **ILI9342 / GC9A01**，驱动不一样，把丝印发我补对应后端 |
 | ILI9341 颜色反了（像底片） | 在 `hud_ui.cpp` 的 `begin()` 里 `tft_.begin(...)` 后加一行 `tft_.invertDisplay(true);` |
 | ILI9341 文字倒立 / 竖屏 | `config.h` 中 `TFT_ROTATION` 在 `1` 和 `3` 之间切换 |
 | 手机 / 车机搜不到 `BYD-HUD-BLE`（BLE 模式） | 确认固件是 BLE 模式（串口启动日志 `Bluetooth BLE (NUS)`）；确认是 BLE 扫描而非经典蓝牙扫描；Android 12+ 检查 `BLUETOOTH_SCAN` 权限、Android 11 及以下检查定位权限与定位开关；距离拉近重试；先用 nRF Connect 确认硬件在广播 |

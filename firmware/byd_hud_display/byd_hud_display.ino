@@ -9,9 +9,9 @@
  *                            初代 ESP32 / S3 / C3 / C6 都能用，App 侧对接见 docs/PROTOCOL_BLE.md
  *   - BT_TRANSPORT_CLASSIC : 经典蓝牙 SPP（设备名 BYD-HUD-SPP），仅初代 ESP32 支持
  *
- * 屏幕二选一，在 config.h 的 HUD_DISPLAY 里切换（默认 SSD1306）：
- *   - HUD_DISPLAY_SSD1306 : 0.96 寸 I2C OLED 128x64 单色（多数 ESP32 套件配屏）
+ * 屏幕二选一，在 config.h 的 HUD_DISPLAY 里切换（默认 ILI9341）：
  *   - HUD_DISPLAY_ILI9341 : 2.4/2.8 寸 SPI TFT 320x240 彩屏
+ *   - HUD_DISPLAY_SSD1306 : 0.96 寸 I2C OLED 128x64 单色
  *
  * 行为要点（与车机端 App 约定一致）：
  *   - flags.bit0 == 0 表示数据无效（ADB 掉线 / 信号过期），立即显示 "--"；
