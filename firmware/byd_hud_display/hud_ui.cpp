@@ -71,6 +71,24 @@ constexpr int16_t RANGE_LABEL_BASELINE = 196;
 constexpr int16_t RANGE_VAL_Y = 198;
 constexpr int16_t VAL_H = 16;   // 2 号字体行高
 
+// 直接走 SPI 读控制器寄存器（tft_ 库初始化前调用，只读不改屏状态）
+uint32_t readControllerId(uint8_t cmd, uint8_t dummyBytes) {
+  pinMode(TFT_CS, OUTPUT);
+  pinMode(TFT_DC, OUTPUT);
+  digitalWrite(TFT_CS, HIGH);
+  SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
+  digitalWrite(TFT_CS, LOW);
+  digitalWrite(TFT_DC, LOW);   // 命令
+  SPI.transfer(cmd);
+  digitalWrite(TFT_DC, HIGH);  // 数据
+  while (dummyBytes--) SPI.transfer(0);
+  uint32_t id = 0;
+  for (uint8_t i = 0; i < 3; ++i) id = (id << 8) | SPI.transfer(0);
+  digitalWrite(TFT_CS, HIGH);
+  SPI.endTransaction();
+  return id;
+}
+
 }  // namespace
 
 HudUi::HudUi() : tft_(TFT_CS, TFT_DC, TFT_MOSI, TFT_SCK, TFT_RST, TFT_MISO) {}
@@ -78,6 +96,14 @@ HudUi::HudUi() : tft_(TFT_CS, TFT_DC, TFT_MOSI, TFT_SCK, TFT_RST, TFT_MISO) {}
 void HudUi::begin() {
   // 先初始化屏幕并铺底色，再开背光，避免上电白屏闪烁
   SPI.begin(TFT_SCK, TFT_MISO, TFT_MOSI, TFT_CS);
+
+  // 打印屏控制器 ID，方便判断手里这块屏到底是 ILI9341 还是 ST7789/ST7735
+  //   ILI9341  读 0xD3（4 个 dummy）→ 00 93 41
+  //   ST7789/ST7735 读 0x04（1 个 dummy）→ 85 85 52 / 7C 89 F0 等
+  Serial.printf("[TFT] controller ID: D3=%06lX  04=%06lX  (ILI9341 expects 009341)\n",
+                (unsigned long)readControllerId(0xD3, 4),
+                (unsigned long)readControllerId(0x04, 1));
+
   tft_.begin(TFT_SPI_FREQUENCY);
   tft_.setRotation(TFT_ROTATION);
   tft_.fillScreen(COL_BG);

@@ -65,18 +65,19 @@ byd_hud_esp32/
 
 ### ILI9341 320x240 SPI TFT（2.4/2.8 寸，当前默认）
 
-| ILI9341 模块 | ESP32 GPIO | 说明 |
+| 2.4 寸模块丝印（11 针） | ESP32 板丝印 | 说明 |
 |---|---|---|
-| VCC | 3.3V | 模块逻辑为 3.3V；带 LDO 的模块 VCC 可接 5V，但不要给信号脚灌 5V |
+| VCC | 3V3 | 模块逻辑 3.3V；不要接 5V/VIN |
 | GND | GND | 必须共地 |
-| CS | GPIO5 | 片选 |
-| RESET | GPIO4 | 复位；不接时把 `TFT_RST` 改为 `-1` |
-| DC (RS) | GPIO27 | 命令 / 数据选择 |
-| SDI (MOSI) | GPIO23 | 硬件 VSPI MOSI |
-| SCK (CLK) | GPIO18 | 硬件 VSPI SCK |
-| SDO (MISO) | GPIO19 | 可不接（仅读屏用） |
-| LED (BL) | GPIO32 | 背光；模块 LED 直连 3.3V 时把 `TFT_BL` 改为 `-1` |
-| T_CLK / T_CS / T_DIN / T_DO / T_IRQ | 不接 | 触摸引脚，本项目不用 |
+| CLK | G18 | 硬件 VSPI SCK |
+| MOSI | G23 | 硬件 VSPI MOSI |
+| MISO | G19 | 屏的 SDO，读控制器 ID 用；可不接 |
+| CS1 | G5 | **LCD 片选**（不是 CS2） |
+| RES | G4 | 复位；不接时把 `TFT_RST` 改为 `-1` |
+| DC | G27 | 命令 / 数据选择 |
+| BLK | G32 | 背光；模块 BLK 直连 3.3V 时把 `TFT_BL` 改为 `-1` |
+| CS2 | 不接 | 触摸芯片片选（XPT2046），本项目不用 |
+| PEN | 不接 | 触摸中断脚，本项目不用 |
 
 > 所有引脚都定义在 `firmware/byd_hud_display/config.h`，改线只需改那里。
 > 供电提示：用开发板 3.3V 给屏幕供电即可；ILI9341 若出现屏幕发白、ESP32 反复重启，说明 3.3V 被拉低，换独立 3.3V 稳压或给带 LDO 的模块 VCC 接 5V（逻辑仍是 3.3V），OLED 同理换短线/换 3.3V 来源。
