@@ -161,7 +161,7 @@ void HudUi::update(const HudState &s, bool linkUp, uint8_t hz, bool force) {
   if (force || linkUp != last_.linkUp || s.valid != last_.valid ||
       s.fromTest != last_.fromTest || s.adbRecovering != last_.adbRecovering ||
       hz != last_.hz) {
-    drawStatusBar(s, linkUp, hz);
+    drawStatusBar(s, linkUp, hz, force);
     last_.linkUp = linkUp;
     last_.fromTest = s.fromTest;
     last_.adbRecovering = s.adbRecovering;
@@ -201,41 +201,68 @@ void HudUi::update(const HudState &s, bool linkUp, uint8_t hz, bool force) {
   last_.valid = s.valid;
 }
 
-void HudUi::drawStatusBar(const HudState &s, bool linkUp, uint8_t hz) {
-  tft_.fillRect(0, 0, SCREEN_W, STATUS_H, COL_PANEL);
-  tft_.drawFastHLine(0, STATUS_H, SCREEN_W, COL_LINE);
+void HudUi::drawStatusBar(const HudState &s, bool linkUp, uint8_t hz, bool force) {
+  // 连接状态文字、Hz、角标各自独立重绘，避免每秒更新 Hz 时把整条状态栏（尤其右侧角标）擦掉重画造成闪烁
+  const uint8_t textState = !linkUp ? 0 : (s.valid ? 2 : 1);
+  const uint8_t oldText = !last_.linkUp ? 0 : (last_.valid ? 2 : 1);
+  const uint8_t badge = (s.valid && s.fromTest) ? 1 : ((s.valid && s.adbRecovering) ? 2 : 0);
+  const uint8_t oldBadge = !last_.valid ? 0 : (last_.fromTest ? 1 : (last_.adbRecovering ? 2 : 0));
 
-  const char *text;
-  uint16_t dotColor, textColor;
-  if (!linkUp) {
-    text = "等待蓝牙连接";
-    dotColor = COL_DIM;
-    textColor = COL_DIM;
-  } else if (!s.valid) {
-    text = "已连接 · 无数据";
-    dotColor = COL_AMBER;
-    textColor = COL_TEXT;
+  const bool textChanged = force || (textState != oldText);
+  const bool hzChanged = force || (hz != last_.hz);
+  const bool badgeChanged = force || (badge != oldBadge);
+
+  if (force) {
+    tft_.fillRect(0, 0, SCREEN_W, STATUS_H, COL_PANEL);
+    tft_.drawFastHLine(0, STATUS_H, SCREEN_W, COL_LINE);
   } else {
-    text = "蓝牙已连接";
-    dotColor = COL_GREEN;
-    textColor = COL_TEXT;
+    if (textChanged) tft_.fillRect(0, 0, 206, STATUS_H, COL_PANEL);
+    if (hzChanged) tft_.fillRect(206, 0, 38, STATUS_H, COL_PANEL);
+    if (badgeChanged) tft_.fillRect(244, 0, SCREEN_W - 244, STATUS_H, COL_PANEL);
   }
 
-  tft_.fillCircle(16, 15, 4, dotColor);
-  drawCN(28, 20, text, textColor);
+  if (textChanged) {
+    const char *text;
+    uint16_t dotColor, textColor;
+    if (!linkUp) {
+      text = "等待蓝牙连接";
+      dotColor = COL_DIM;
+      textColor = COL_DIM;
+    } else if (!s.valid) {
+      text = "已连接 · 无数据";
+      dotColor = COL_AMBER;
+      textColor = COL_TEXT;
+    } else {
+      text = "蓝牙已连接";
+      dotColor = COL_GREEN;
+      textColor = COL_TEXT;
+    }
+    tft_.fillCircle(16, 15, 4, dotColor);
+    drawCN(28, 20, text, textColor);
+  }
 
   // 实测有效帧率
-  char hzBuf[12];
-  snprintf(hzBuf, sizeof(hzBuf), "%u Hz", (unsigned)hz);
-  drawCN(SIDE_X, 20, hzBuf, linkUp ? COL_DIM : COL_GHOST);
+  if (hzChanged) {
+    char hzBuf[12];
+    snprintf(hzBuf, sizeof(hzBuf), "%u Hz", (unsigned)hz);
+    drawCN(SIDE_X, 20, hzBuf, linkUp ? COL_DIM : COL_GHOST);
+  }
 
   // 角标：测试通道优先，其次 ADB 恢复中
-  if (s.valid && s.fromTest) {
-    tft_.fillRoundRect(252, 5, 58, 20, 5, COL_AMBER);
-    drawCN(257, 20, "测试通道", COL_BG);
-  } else if (s.valid && s.adbRecovering) {
-    tft_.fillRoundRect(244, 5, 66, 20, 5, COL_CYAN);
-    drawCN(249, 20, "ADB 恢复中", COL_BG);
+  if (badgeChanged) {
+    if (badge == 1) {
+      tft_.fillRoundRect(252, 5, 58, 20, 5, COL_AMBER);
+      drawCN(257, 20, "测试通道", COL_BG);
+    } else if (badge == 2) {
+      tft_.fillRoundRect(244, 5, 66, 20, 5, COL_CYAN);
+      drawCN(249, 20, "ADB 恢复中", COL_BG);
+    }
+  } else if (hzChanged && badge != 0) {
+    // 长帧率文字可能压到角标左缘，重画一次角标（同色覆盖，不会擦白）
+    if (badge == 2) {
+      tft_.fillRoundRect(244, 5, 66, 20, 5, COL_CYAN);
+      drawCN(249, 20, "ADB 恢复中", COL_BG);
+    }
   }
 }
 
@@ -337,23 +364,46 @@ void HudUi::drawSoc(const HudState &s) {
   }
   const uint16_t color = !ok ? COL_DIM : (s.soc <= 15 ? COL_RED : COL_TEXT);
 
-  // 数值右对齐
+  // 数值右对齐；防闪烁：先画新文字，再擦掉旧文字左侧多出来的部分（不再“整块先擦后写”）
   tft_.setTextSize(2);
   tft_.setTextColor(color);
   int16_t x1, y1;
   uint16_t w, h;
   tft_.getTextBounds(buf, 0, 0, &x1, &y1, &w, &h);
-  tft_.fillRect(SIDE_X, SOC_VAL_Y, SIDE_W, VAL_H, COL_BG);
-  tft_.setCursor(SIDE_R - (int16_t)w - x1, SOC_VAL_Y);
-  tft_.print(buf);
-
-  // 电量条
-  tft_.fillRect(SIDE_X, BAR_Y, SIDE_W, BAR_H, COL_GHOST);
-  if (ok && s.soc > 0) {
-    int16_t fw = (int16_t)((uint32_t)SIDE_W * s.soc / 100);
-    if (fw < 2) fw = 2;
-    tft_.fillRect(SIDE_X, BAR_Y, fw, BAR_H, s.soc <= 15 ? COL_RED : COL_AMBER);
+  const int16_t newX = SIDE_R - (int16_t)w - x1;
+  if (last_.socTextX < 0) {
+    tft_.fillRect(SIDE_X, SOC_VAL_Y, SIDE_W, VAL_H, COL_BG);
   }
+  tft_.setCursor(newX, SOC_VAL_Y);
+  tft_.print(buf);
+  if (last_.socTextX >= 0 && last_.socTextX < newX) {
+    tft_.fillRect(last_.socTextX, SOC_VAL_Y, newX - last_.socTextX, VAL_H, COL_BG);
+  }
+  last_.socTextX = newX;
+
+  // 电量条：只重画发生变化的那一段，避免先整条清空再填充的闪烁
+  int16_t fw = 0;
+  uint16_t barColor = COL_GHOST;
+  if (ok && s.soc > 0) {
+    fw = (int16_t)((uint32_t)SIDE_W * s.soc / 100);
+    if (fw < 2) fw = 2;
+    barColor = (s.soc <= 15) ? COL_RED : COL_AMBER;
+  }
+  if (last_.barW < 0) {
+    tft_.fillRect(SIDE_X, BAR_Y, SIDE_W, BAR_H, COL_GHOST);
+    if (fw > 0) tft_.fillRect(SIDE_X, BAR_Y, fw, BAR_H, barColor);
+  } else {
+    if (fw > last_.barW) {
+      tft_.fillRect(SIDE_X + last_.barW, BAR_Y, fw - last_.barW, BAR_H, barColor);
+    } else if (fw < last_.barW) {
+      tft_.fillRect(SIDE_X + fw, BAR_Y, last_.barW - fw, BAR_H, COL_GHOST);
+    }
+    if (barColor != last_.barColor && fw > 0) {
+      tft_.fillRect(SIDE_X, BAR_Y, fw, BAR_H, barColor);
+    }
+  }
+  last_.barW = fw;
+  last_.barColor = barColor;
 }
 
 void HudUi::drawRange(const HudState &s) {
@@ -370,9 +420,16 @@ void HudUi::drawRange(const HudState &s) {
   int16_t x1, y1;
   uint16_t w, h;
   tft_.getTextBounds(buf, 0, 0, &x1, &y1, &w, &h);
-  tft_.fillRect(SIDE_X, RANGE_VAL_Y, SIDE_W, VAL_H, COL_BG);
-  tft_.setCursor(SIDE_R - (int16_t)w - x1, RANGE_VAL_Y);
+  const int16_t newX = SIDE_R - (int16_t)w - x1;
+  if (last_.rangeTextX < 0) {
+    tft_.fillRect(SIDE_X, RANGE_VAL_Y, SIDE_W, VAL_H, COL_BG);
+  }
+  tft_.setCursor(newX, RANGE_VAL_Y);
   tft_.print(buf);
+  if (last_.rangeTextX >= 0 && last_.rangeTextX < newX) {
+    tft_.fillRect(last_.rangeTextX, RANGE_VAL_Y, newX - last_.rangeTextX, VAL_H, COL_BG);
+  }
+  last_.rangeTextX = newX;
 }
 
 #endif  // HUD_DISPLAY == HUD_DISPLAY_ILI9341

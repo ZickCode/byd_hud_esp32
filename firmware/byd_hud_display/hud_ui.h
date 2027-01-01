@@ -50,13 +50,18 @@ class HudUi {
     uint8_t  gear = 255;
     uint8_t  soc = 255;
     uint16_t rangeKm = 0xFFFF;
+    // ILI9341 防闪烁绘制缓存（OLED 后端不用）
+    int16_t  socTextX = -1;    // 上次电量百分比文字最左像素的 x
+    int16_t  barW = -1;        // 上次电量条填充宽度
+    uint16_t barColor = 0;     // 上次电量条颜色
+    int16_t  rangeTextX = -1;  // 上次续航文字最左像素的 x
   } last_;
 
   U8G2_FOR_ADAFRUIT_GFX u8g2_;
 
 #if HUD_DISPLAY == HUD_DISPLAY_ILI9341
   void drawStatic();
-  void drawStatusBar(const HudState &s, bool linkUp, uint8_t hz);
+  void drawStatusBar(const HudState &s, bool linkUp, uint8_t hz, bool force);
   void drawSpeed(const HudState &s);
   void drawGear(const HudState &s);
   void drawSoc(const HudState &s);
