@@ -27,15 +27,15 @@ GLOW_BLUR = 4.5        # 高斯模糊半径（原分辨率像素）
 
 # (C 名, 字体文件/路径, 字号, 字符集, x 压缩比例, 是否生成辉光)
 FONTS = [
-    dict(name="hud_font_big2", file="BarlowCondensed-Light.ttf", size=192,
+    dict(name="hud_font_big2", file="BarlowCondensed-Regular.ttf", size=196,
          chars="0123456789", scale=1.0, glow=True),
-    dict(name="hud_font_big3", file="BarlowCondensed-Light.ttf", size=160,
-         chars="0123456789-", scale=0.93, glow=True),
-    dict(name="hud_font_gear", file="BarlowCondensed-Light.ttf", size=46,
+    dict(name="hud_font_big3", file="BarlowCondensed-Regular.ttf", size=166,
+         chars="0123456789-", scale=0.94, glow=True),
+    dict(name="hud_font_gear", file="BarlowCondensed-Regular.ttf", size=46,
          chars="PRND-", scale=1.0, glow=False),
-    dict(name="hud_font_soc", file="BarlowCondensed-Light.ttf", size=34,
+    dict(name="hud_font_soc", file="BarlowCondensed-Regular.ttf", size=30,
          chars="0123456789%-", scale=1.0, glow=False),
-    dict(name="hud_font_unit", file="BarlowCondensed-Light.ttf", size=20,
+    dict(name="hud_font_unit", file="BarlowCondensed-Regular.ttf", size=22,
          chars="kmh/", scale=1.0, glow=False),
     dict(name="hud_font_top", file="BarlowCondensed-Regular.ttf", size=13,
          chars="0123456789Hz", scale=1.0, glow=False),

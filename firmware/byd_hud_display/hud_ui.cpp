@@ -2,11 +2,10 @@
 // 风格：深色底 + 细字重抗锯齿窄体（Barlow Condensed Light）极简布局。
 // 渲染：所有文字/圆角形状先合成到 RGB565 区域缓冲（8-bit alpha 混合、垂直渐变、
 //       大号车速带暖色高斯辉光），再一次推送到屏（drawRGBBitmap），无锯齿、无闪烁。
-// 布局（横屏 320x240，左右/上下留白约 16px，无分隔线）：
-//   顶栏：左「蓝牙已连接（绿）/ 等待连接（红）」小字，右小号帧率数字 + Hz
-//   左上：单个档位字母（当前档白色，其余隐去）；左下：白色电量百分比
-//   右侧：大号车速（2 位更大 / 3 位稍小）>100 变黄、>144 变红 + km/h
-//         + 连续圆角速度条（0~180 km/h，颜色随车速）+ 刻度
+// 布局（横屏 320x240，主体居中 + 四角绝对定位，无分隔线）：
+//   主体：大居中车速（2 位更大 / 3 位稍小；>100 变黄、>144 变红）+ 底部通栏连续圆角速度条
+//   左上：单个档位字母（白色）；左下：电量百分比（位于速度条上方）
+//   右上：km/h 单位，下方小号帧率数字 + Hz；左上最顶：蓝牙状态（绿/红）
 // 字体：scripts/gen_hud_fonts.py 生成的抗锯齿灰度点阵（hud_fonts.h）。
 #include "hud_ui.h"
 
@@ -48,25 +47,26 @@ constexpr HudRgb C_NODATA_B  = {112, 120, 136};   // 无效车速（下）
 
 // ---- 版式 ----
 constexpr int16_t MARGIN     = 16;    // 屏幕四周留白
-constexpr int16_t TOP_BASE   = 20;    // 顶栏基线
 constexpr int16_t TOP_RIGHT  = SCREEN_W - MARGIN;
 constexpr int16_t STATUS_X   = MARGIN;
+constexpr int16_t STATUS_BASE = 20;   // 左上状态基线
 constexpr int16_t GEAR_X     = MARGIN;
-constexpr int16_t GEAR_BASE  = 78;    // 档位左上角基线
+constexpr int16_t GEAR_BASE  = 76;    // 左上档位基线
 constexpr int16_t SOC_X      = MARGIN;
-constexpr int16_t SOC_BASE   = 224;   // 电量左下角基线
-constexpr int16_t RCX        = 200;   // 右侧车速区水平中心（96..304）
-constexpr int16_t SPEED_CY   = 95;    // 车速墨迹垂直中心
-constexpr int16_t UNIT_BASE  = 182;   // km/h 基线
-constexpr int16_t BAR_X      = 96;
-constexpr int16_t BAR_W      = 208;   // 到 304，右留白 16
-constexpr int16_t BAR_Y      = 190;
-constexpr int16_t BAR_H      = 14;
-constexpr float   BAR_R      = 7.0f;
+constexpr int16_t SOC_BASE   = 176;   // 左下电量基线（在速度条上方，不重叠）
+constexpr int16_t UNIT_BASE  = 26;    // 右上 km/h 基线
+constexpr int16_t HZ_BASE    = 44;    // 右上帧率基线（km/h 下方）
+constexpr int16_t SCX        = SCREEN_W / 2;  // 车速水平居中
+constexpr int16_t SPEED_CY   = 106;   // 车速墨迹垂直中心
+constexpr int16_t BAR_X      = MARGIN;
+constexpr int16_t BAR_W      = SCREEN_W - 2 * MARGIN;  // 通栏 288，到 304
+constexpr int16_t BAR_Y      = 188;
+constexpr int16_t BAR_H      = 16;
+constexpr float   BAR_R      = 8.0f;
 constexpr int16_t BAR_MAX    = 180;   // 速度条满量程 km/h
-constexpr int16_t TICK_BASE  = 224;
+constexpr int16_t TICK_BASE  = 226;
 
-// 区域合成缓冲（最大用途：2 位大号车速 188x167 ≈ 31,396 px）
+// 区域合成缓冲（最大用途：3 位大号车速 217x148 ≈ 32,116 px）
 constexpr int kScratchPx = 34000;
 uint16_t s_fb[kScratchPx];
 
@@ -170,7 +170,7 @@ void HudUi::drawStatic() {
   // 单位 km/h
   drawUnit();
   // 速度条刻度 0 / 60 / 120 / 180
-  const int16_t rx = 90, ry = 214, rw = 216, rh = 20;
+  const int16_t rx = 10, ry = 214, rw = 300, rh = 18;
   hudFill(s_fb, rw, rh, C_BG);
   const int16_t vals[4] = {0, 60, 120, 180};
   for (uint8_t k = 0; k < 4; ++k) {
@@ -193,12 +193,12 @@ void HudUi::drawStatic() {
 
 void HudUi::drawUnit() {
   const int16_t textW = hudTextWidth(hud_font_unit, "km/h");
-  const int16_t rx = RCX - textW / 2 - 8;
-  const int16_t ry = 165;
+  const int16_t rx = TOP_RIGHT - textW - 8;
+  const int16_t ry = 4;
   const int16_t rw = textW + 16;
-  const int16_t rh = 22;
+  const int16_t rh = 28;
   hudFill(s_fb, rw, rh, C_BG);
-  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_unit, RCX - textW / 2, UNIT_BASE,
+  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_unit, TOP_RIGHT - textW, UNIT_BASE,
               "km/h", C_UNIT, C_UNIT);
   push(rx, ry, rw, rh);
 }
@@ -228,6 +228,10 @@ void HudUi::update(const HudState &s, bool linkUp, uint8_t hz, bool force) {
     drawSpeedBar(spd, force);
     drawUnit();
     drawHz(last_.hz);
+    // 大号车速区域可能压到顶栏状态/档位/电量的边缘，补画一遍保证不被擦掉
+    drawStatusText(last_.linkUp);
+    drawGear(s);
+    drawSoc(s);
     last_.spd = spd;
   }
 
@@ -252,7 +256,7 @@ void HudUi::drawStatusText(bool linkUp) {
   const int16_t rx = 10, ry = 4, rw = 80, rh = 24;
   const HudRgb col = linkUp ? C_GREEN : C_RED;
   hudFill(s_fb, rw, rh, C_BG);
-  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_cn, STATUS_X, TOP_BASE,
+  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_cn, STATUS_X, STATUS_BASE,
               linkUp ? "蓝牙已连接" : "等待连接", col, col);
   push(rx, ry, rw, rh);
 }
@@ -261,10 +265,10 @@ void HudUi::drawHz(uint8_t hz) {
   char buf[8];
   snprintf(buf, sizeof(buf), "%u", (unsigned)hz);
   const int16_t nw = hudTextWidth(hud_font_top, buf);
-  const int16_t rx = g_topRegionX, ry = 4, rw = g_topRegionW, rh = 22;
+  const int16_t rx = g_topRegionX, ry = 30, rw = g_topRegionW, rh = 20;
   hudFill(s_fb, rw, rh, C_BG);
-  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_top, g_topNumRight - nw, TOP_BASE, buf, C_HZ, C_HZ);
-  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_top, g_topHzX, TOP_BASE, "Hz", C_HZ, C_HZ);
+  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_top, g_topNumRight - nw, HZ_BASE, buf, C_HZ, C_HZ);
+  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_top, g_topHzX, HZ_BASE, "Hz", C_HZ, C_HZ);
   push(rx, ry, rw, rh);
 }
 
@@ -284,7 +288,7 @@ void HudUi::drawSpeed(const HudState &s) {
   }
 
   const int16_t w = hudTextWidth(*f, buf);
-  const int16_t penX = RCX - w / 2;
+  const int16_t penX = SCX - w / 2;
   const int16_t base = SPEED_CY + (f->ascent - f->descent) / 2;
   // 区域：文字包围盒 + 辉光/抗锯齿余量 14px
   int16_t rx = penX - 14;
@@ -331,7 +335,7 @@ void HudUi::drawSpeedBar(int spd, bool force) {
 }
 
 void HudUi::drawGear(const HudState &s) {
-  const int16_t rx = 10, ry = 40, rw = 44, rh = 46;
+  const int16_t rx = 10, ry = 36, rw = 44, rh = 48;
   hudFill(s_fb, rw, rh, C_BG);
   const bool ok = s.valid && s.gear <= 3;
   const char *names = "PRND";
@@ -350,7 +354,7 @@ void HudUi::drawSoc(const HudState &s) {
   } else {
     strcpy(buf, "--");
   }
-  const int16_t rx = 10, ry = 195, rw = 84, rh = 36;
+  const int16_t rx = 10, ry = 148, rw = 76, rh = 36;
   hudFill(s_fb, rw, rh, C_BG);
   const HudRgb col = ok ? C_TEXT : C_DIM;
   hudDrawText(s_fb, rw, rh, rx, ry, hud_font_soc, SOC_X, SOC_BASE, buf, col, col);
