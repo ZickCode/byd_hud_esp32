@@ -6,6 +6,8 @@
 #include "config.h"
 #include "protocol.h"
 
+struct HudFont;
+
 // 交给界面显示的当前车况（由主程序维护）
 struct HudState {
   bool     valid = false;         // 数据当前是否有效（收到有效帧且未超时）
@@ -28,9 +30,8 @@ struct HudState {
 #endif
 
 // HUD 界面：编译期按 config.h 的 HUD_DISPLAY 选择后端
-//   - ILI9341 320x240 彩屏（hud_ui.cpp）：抗锯齿灰度渲染 + 细字重辉光布局
-//       （右侧大号车速 + km/h + 连续圆角速度条；左上单个档位、左下电量百分比；
-//         车速 >100 黄、>144 红；顶栏状态绿/红）
+//   - ILI9341 320x240 彩屏（hud_ui.cpp）：抗锯齿灰度渲染 + 居中大车速 + 通栏速度条
+//       （左上状态/档位、右上帧率、左下电量、右下 km/h；车速 >100 纯黄、>144 纯红）
 //   - SSD1306 128x64 OLED（hud_ui_oled.cpp）：紧凑单色布局，只重绘变化区域、按需刷屏
 // 两个后端共用同一套公开接口，主程序不需要关心具体屏幕。
 class HudUi {
@@ -53,6 +54,13 @@ class HudUi {
     uint8_t  soc = 255;
     uint16_t rangeKm = 0xFFFF;
     int16_t barKey = -1;   // ILI9341：速度条上次状态（填充宽度*4 + 颜色档，-1=尚未绘制）
+    // ILI9341：车速逐位缓存（等宽数字槽，只重绘变化的数字位，避免整块大区域重刷）
+    int16_t spdCount = -1;     // 上次数字位数
+    int8_t  spdFontId = -1;    // 0=big2 1=big3
+    int8_t  spdCls = -1;       // 0 白 / 1 黄 / 2 红 / 3 无效
+    int16_t spdSlotW = 0;
+    int16_t spdBase = 0;
+    int32_t spdSlot[3] = {-1, -1, -1};  // 槽位内容键（字体/颜色/字符）
   } last_;
 
   U8G2_FOR_ADAFRUIT_GFX u8g2_;
@@ -63,7 +71,9 @@ class HudUi {
   void drawUnit();
   void drawStatusText(bool linkUp);
   void drawHz(uint8_t hz);
-  void drawSpeed(const HudState &s);
+  void drawSpeed(const HudState &s, bool force);
+  void drawSpeedSlot(const HudFont &f, int16_t blockX, int16_t slotW, int16_t idx,
+                     int16_t base, char ch, int8_t cls, bool withGlyph);
   void drawSpeedBar(int spd, bool force);
   void drawGear(const HudState &s);
   void drawSoc(const HudState &s);
