@@ -152,7 +152,10 @@ void loop() {
   }
 
   // ---- 3) 300ms 超时清屏：蓝牙断连 / 对端停发后不得显示旧车速 ----
-  if (haveValid && (uint32_t)(now - lastValidMs) > FRAME_TIMEOUT_MS) {
+  // 注意：上面解析帧时 lastValidMs 取的是「当前」millis()，可能比循环开头的 now 大 1~几 ms。
+  // 若直接用 (uint32_t)(now - lastValidMs) 会比较出极大值而误判超时，导致画面在数值和 -- 之间乱闪，
+  // 所以这里重新取 millis() 并用有符号差比较（差值在几十 ms 内可为负）。
+  if (haveValid && (int32_t)(millis() - lastValidMs) > FRAME_TIMEOUT_MS) {
     haveValid = false;
     state.valid = false;
   }
