@@ -129,7 +129,10 @@ uint32_t readControllerId(uint8_t cmd, uint8_t dummyBytes) {
 
 }  // namespace
 
-HudUi::HudUi() : tft_(TFT_CS, TFT_DC, TFT_MOSI, TFT_SCK, TFT_RST, TFT_MISO) {}
+// 硬件 SPI：走 ESP32 默认 VSPI（SCK=18 / MISO=19 / MOSI=23 / CS=5，正是接线所用引脚）。
+// 注意：绝不能用 (cs, dc, mosi, sck, rst, miso) 六参构造——那是软件 SPI 位带（GPIO 逐位翻转），
+// 每像素约 30us，整屏推送要几百毫秒，“车速从上到下慢慢刷”的根因就在这里。
+HudUi::HudUi() : tft_(TFT_CS, TFT_DC, TFT_RST) {}
 
 void HudUi::push(int16_t x, int16_t y, int16_t w, int16_t h) {
   if (w <= 0 || h <= 0) return;
