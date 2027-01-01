@@ -29,7 +29,7 @@ GLOW_BLUR = 4.5        # 高斯模糊半径（原分辨率像素）
 FONTS = [
     dict(name="hud_font_big2", file="BarlowCondensed-Medium.ttf", size=196,
          chars="0123456789", scale=1.0, glow=True),
-    dict(name="hud_font_big3", file="BarlowCondensed-Medium.ttf", size=166,
+    dict(name="hud_font_big3", file="BarlowCondensed-Medium.ttf", size=150,
          chars="0123456789-", scale=0.94, glow=True),
     dict(name="hud_font_gear", file="BarlowCondensed-Regular.ttf", size=38,
          chars="PRND-", scale=1.0, glow=False),

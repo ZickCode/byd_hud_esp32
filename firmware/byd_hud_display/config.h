@@ -57,5 +57,7 @@
 #define FRAME_TIMEOUT_MS    300
 // 界面最高刷新间隔（20fps），给蓝牙接收留出时间，不影响 100Hz 收帧
 #define UI_MIN_INTERVAL_MS  50
+// 界面性能日志：每秒通过串口打印最近一次车速重绘的渲染/推送耗时（排查卡顿用，正式使用可改 0）
+#define HUD_UI_PROFILE      1
 // 串口日志周期
 #define LOG_INTERVAL_MS     1000

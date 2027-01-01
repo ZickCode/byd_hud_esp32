@@ -54,13 +54,20 @@ class HudUi {
     uint8_t  soc = 255;
     uint16_t rangeKm = 0xFFFF;
     int16_t barKey = -1;   // ILI9341：速度条上次状态（填充宽度*4 + 颜色档，-1=尚未绘制）
-    // ILI9341：车速逐位缓存（等宽数字槽，只重绘变化的数字位，避免整块大区域重刷）
+    // ILI9341 车速整串缓存：记录上次布局/字符，只推送发生变化的列区间
     int16_t spdCount = -1;     // 上次数字位数
     int8_t  spdFontId = -1;    // 0=big2 1=big3
     int8_t  spdCls = -1;       // 0 白 / 1 黄 / 2 红 / 3 无效
-    int16_t spdSlotW = 0;
-    int16_t spdBase = 0;
-    int32_t spdSlot[3] = {-1, -1, -1};  // 槽位内容键（字体/颜色/字符）
+    int16_t spdSlotW = 0;      // 等宽数字槽宽
+    int16_t spdBase = 0;       // 基线
+    int16_t spdBlockX = 0;     // 上次合成块左上角（屏幕坐标）
+    int16_t spdBlockY = 0;
+    int16_t spdBlockW = 0;
+    int16_t spdBlockH = 0;
+    char    spdChars[4] = {0, 0, 0, 0};  // 上次各位字符
+    // 本次 update 中实际推送到屏幕的矩形并集（用于判断四角是否需要补画）
+    bool    dirtyAny = false;
+    int16_t dirtyX0 = 0, dirtyY0 = 0, dirtyX1 = 0, dirtyY1 = 0;
   } last_;
 
   U8G2_FOR_ADAFRUIT_GFX u8g2_;
@@ -72,8 +79,13 @@ class HudUi {
   void drawStatusText(bool linkUp);
   void drawHz(uint8_t hz);
   void drawSpeed(const HudState &s, bool force);
-  void drawSpeedSlot(const HudFont &f, int16_t blockX, int16_t slotW, int16_t idx,
-                     int16_t base, char ch, int8_t cls, bool withGlyph);
+  void renderSpeedBlock(const HudFont &f, const char *buf, int16_t n, int16_t slotW,
+                        int16_t blockX, int16_t blockY, int16_t blockW, int16_t blockH,
+                        int16_t base, int8_t cls);
+  void pushSub(int16_t x, int16_t y, int16_t w, int16_t h, int16_t srcX, int16_t srcY,
+               int16_t srcStride);
+  void markDirty(int16_t x, int16_t y, int16_t w, int16_t h);
+  bool dirtyOverlaps(int16_t x, int16_t y, int16_t w, int16_t h) const;
   void drawSpeedBar(int spd, bool force);
   void drawGear(const HudState &s);
   void drawSoc(const HudState &s);

@@ -6,7 +6,8 @@
 //   主体：大居中车速（2 位更大 / 3 位稍小；>100 纯黄、>144 纯红）+ 底部通栏连续圆角速度条
 //   左上：蓝牙状态（绿/红）+ 档位字母；右上：实时接收帧率
 //   左下：电量百分比；右下：km/h（两者都在速度条上方）
-//   车速采用等宽数字槽，按位脏检测只重绘变化的数字位，数字变化顺滑不整块刷屏
+//   车速做成整串合成画布：所有位先整串辉光再整串字形，互不遮挡；数值变化时只把
+//   变化数字位的列区间从画布截取推送（位数/字号/颜色变化才整块重绘）
 // 字体：scripts/gen_hud_fonts.py 生成的抗锯齿灰度点阵（hud_fonts.h）。
 #include "hud_ui.h"
 
@@ -59,6 +60,7 @@ constexpr int16_t UNIT_BASE  = 176;   // 右下 km/h 基线（与电量同高）
 constexpr int16_t HZ_BASE    = 20;    // 右上帧率基线
 constexpr int16_t SCX        = SCREEN_W / 2;  // 车速水平居中
 constexpr int16_t SPEED_CY   = 106;   // 车速墨迹垂直中心
+constexpr int16_t SPEED_PAD  = 12;    // 数字块四周留白（容纳辉光外扩，辉光向左最多 12px）
 constexpr int16_t BAR_X      = MARGIN;
 constexpr int16_t BAR_W      = SCREEN_W - 2 * MARGIN;  // 通栏 288，到 304
 constexpr int16_t BAR_Y      = 188;
@@ -76,6 +78,18 @@ int16_t g_topHzX = 0;
 int16_t g_topNumRight = 0;
 int16_t g_topRegionX = 0;
 int16_t g_topRegionW = 0;
+// 右下 km/h 版式（begin() 里算好）
+int16_t g_unitTextW = 0;
+int16_t g_unitRegionX = 0;
+int16_t g_unitRegionW = 0;
+
+#if HUD_UI_PROFILE
+// 性能统计：最近一次车速重绘的渲染/推送耗时（微秒）
+uint32_t g_profRenderUs = 0;
+uint32_t g_profPushUs = 0;
+uint32_t g_profBarUs = 0;
+uint32_t g_profLogMs = 0;
+#endif
 
 // 车速分档：0 = 正常（白），1 = 黄（>100），2 = 红（>144）
 inline int8_t speedClass(int16_t kmh) {
@@ -113,15 +127,6 @@ uint32_t readControllerId(uint8_t cmd, uint8_t dummyBytes) {
   return id;
 }
 
-void clampRect(int16_t &x, int16_t &y, int16_t &w, int16_t &h) {
-  if (x < 0) { w += x; x = 0; }
-  if (y < 0) { h += y; y = 0; }
-  if (x + w > SCREEN_W) w = SCREEN_W - x;
-  if (y + h > SCREEN_H) h = SCREEN_H - y;
-  if (w < 0) w = 0;
-  if (h < 0) h = 0;
-}
-
 }  // namespace
 
 HudUi::HudUi() : tft_(TFT_CS, TFT_DC, TFT_MOSI, TFT_SCK, TFT_RST, TFT_MISO) {}
@@ -154,6 +159,11 @@ void HudUi::begin() {
   g_topNumRight = g_topHzX - 4;
   g_topRegionX = g_topNumRight - 3 * digitW - 4;
   g_topRegionW = (TOP_RIGHT + 2) - g_topRegionX;
+
+  // 右下 km/h 版式
+  g_unitTextW = hudTextWidth(hud_font_unit, "km/h");
+  g_unitRegionX = TOP_RIGHT - g_unitTextW - 8;
+  g_unitRegionW = g_unitTextW + 16;
 
   drawStatic();
 
@@ -193,19 +203,19 @@ void HudUi::drawStatic() {
 }
 
 void HudUi::drawUnit() {
-  const int16_t textW = hudTextWidth(hud_font_unit, "km/h");
-  const int16_t rx = TOP_RIGHT - textW - 8;
+  const int16_t rx = g_unitRegionX;
   const int16_t ry = 155;
-  const int16_t rw = textW + 16;
+  const int16_t rw = g_unitRegionW;
   const int16_t rh = 26;
   hudFill(s_fb, rw, rh, C_BG);
-  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_unit, TOP_RIGHT - textW, UNIT_BASE,
+  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_unit, TOP_RIGHT - g_unitTextW, UNIT_BASE,
               "km/h", C_UNIT, C_UNIT);
   push(rx, ry, rw, rh);
 }
 
 void HudUi::update(const HudState &s, bool linkUp, uint8_t hz, bool force) {
   const bool validChanged = (s.valid != last_.valid);
+  last_.dirtyAny = false;  // 本次 update 推送到屏幕的脏矩形并集
 
   // ---- 顶栏：连接状态 / 帧率 ----
   if (force || linkUp != last_.linkUp) {
@@ -227,12 +237,12 @@ void HudUi::update(const HudState &s, bool linkUp, uint8_t hz, bool force) {
   if (force || validChanged || spd != last_.spd) {
     drawSpeed(s, force);
     drawSpeedBar(spd, force);
-    drawUnit();
-    drawHz(last_.hz);
-    // 大号车速区域可能压到顶栏状态/档位/电量的边缘，补画一遍保证不被擦掉
-    drawStatusText(last_.linkUp);
-    drawGear(s);
-    drawSoc(s);
+    // 车速块/速度条可能压到四角元素：只补画真正被覆盖到的，避免每次都把四角全刷一遍
+    if (dirtyOverlaps(g_unitRegionX, 155, g_unitRegionW, 26)) drawUnit();
+    if (dirtyOverlaps(g_topRegionX, 4, g_topRegionW, 22)) drawHz(last_.hz);
+    if (dirtyOverlaps(10, 4, 80, 24)) drawStatusText(last_.linkUp);
+    if (dirtyOverlaps(10, 38, 40, 42)) drawGear(s);
+    if (dirtyOverlaps(15, 152, 51, 32)) drawSoc(s);
     last_.spd = spd;
   }
 
@@ -251,6 +261,19 @@ void HudUi::update(const HudState &s, bool linkUp, uint8_t hz, bool force) {
   last_.valid = s.valid;
   last_.fromTest = s.fromTest;
   last_.adbRecovering = s.adbRecovering;
+
+#if HUD_UI_PROFILE
+  // 每秒输出一次最近一次车速重绘耗时，用来区分是渲染慢还是 SPI 推送慢
+  const uint32_t profNow = millis();
+  if ((uint32_t)(profNow - g_profLogMs) >= 1000) {
+    g_profLogMs = profNow;
+    if (last_.spd >= 0) {
+      Serial.printf("[UI] speed render=%luus push=%luus bar=%luus block=%dx%d\n",
+                    (unsigned long)g_profRenderUs, (unsigned long)g_profPushUs,
+                    (unsigned long)g_profBarUs, (int)last_.spdBlockW, (int)last_.spdBlockH);
+    }
+  }
+#endif
 }
 
 void HudUi::drawStatusText(bool linkUp) {
@@ -273,31 +296,72 @@ void HudUi::drawHz(uint8_t hz) {
   push(rx, ry, rw, rh);
 }
 
-void HudUi::drawSpeedSlot(const HudFont &f, int16_t blockX, int16_t slotW, int16_t idx,
-                          int16_t base, char ch, int8_t cls, bool withGlyph) {
-  const int16_t pad = 12;
-  int16_t rx = blockX + idx * slotW - pad;
-  int16_t ry = base - f.ascent - pad;
-  int16_t rw = slotW + 2 * pad;
-  int16_t rh = f.ascent + f.descent + 2 * pad;
-  clampRect(rx, ry, rw, rh);
-  if (rw <= 0 || rh <= 0) return;
-  if (rw * rh > kScratchPx) return;  // 防御：单槽区域约 1.3万~1.8万像素
+void HudUi::markDirty(int16_t x, int16_t y, int16_t w, int16_t h) {
+  if (w <= 0 || h <= 0) return;
+  const int16_t x1 = x + w, y1 = y + h;
+  if (!last_.dirtyAny) {
+    last_.dirtyAny = true;
+    last_.dirtyX0 = x;
+    last_.dirtyY0 = y;
+    last_.dirtyX1 = x1;
+    last_.dirtyY1 = y1;
+  } else {
+    if (x < last_.dirtyX0) last_.dirtyX0 = x;
+    if (y < last_.dirtyY0) last_.dirtyY0 = y;
+    if (x1 > last_.dirtyX1) last_.dirtyX1 = x1;
+    if (y1 > last_.dirtyY1) last_.dirtyY1 = y1;
+  }
+}
 
-  hudFill(s_fb, rw, rh, C_BG);
-  if (withGlyph) {
-    char b[2] = {ch, 0};
-    const int16_t gw = hudTextWidth(f, b);
-    const int16_t penX = blockX + idx * slotW + (slotW - gw) / 2;
-    if (cls <= 2) {
-      const SpeedPalette &pal = paletteOf(cls);
-      hudDrawTextGlow(s_fb, rw, rh, rx, ry, f, penX, base, b, pal.glow, 230);
-      hudDrawText(s_fb, rw, rh, rx, ry, f, penX, base, b, pal.top, pal.bot);
-    } else {
-      hudDrawText(s_fb, rw, rh, rx, ry, f, penX, base, b, C_NODATA_T, C_NODATA_B);
+bool HudUi::dirtyOverlaps(int16_t x, int16_t y, int16_t w, int16_t h) const {
+  if (!last_.dirtyAny || w <= 0 || h <= 0) return false;
+  return (x < last_.dirtyX1) && (x + w > last_.dirtyX0) &&
+         (y < last_.dirtyY1) && (y + h > last_.dirtyY0);
+}
+
+// 从区域缓冲 s_fb 里按行截取一个矩形直接推送到屏幕（缓冲行跨度 srcStride）
+void HudUi::pushSub(int16_t x, int16_t y, int16_t w, int16_t h, int16_t srcX, int16_t srcY,
+                    int16_t srcStride) {
+  if (w <= 0 || h <= 0) return;
+  const uint16_t *row = s_fb + (int32_t)srcY * srcStride + srcX;
+  tft_.startWrite();
+  tft_.setAddrWindow((uint16_t)x, (uint16_t)y, (uint16_t)w, (uint16_t)h);
+  for (int16_t i = 0; i < h; ++i) {
+    tft_.writePixels((uint16_t *)row, (uint32_t)w);
+    row += srcStride;
+  }
+  tft_.endWrite();
+}
+
+// 把整串车速一次合成到 s_fb（背景 + 全串辉光 + 全串字形），不再按槽分块互相覆盖。
+// 这样相邻数字的辉光和字形始终在同一张画布上按全串顺序合成，不会被相邻槽的清底削掉。
+void HudUi::renderSpeedBlock(const HudFont &f, const char *buf, int16_t n, int16_t slotW,
+                             int16_t blockX, int16_t blockY, int16_t blockW, int16_t blockH,
+                             int16_t base, int8_t cls) {
+  hudFill(s_fb, blockW, blockH, C_BG);
+  char b[2] = {0, 0};
+  const SpeedPalette &pal = paletteOf(cls);
+
+  // 先整串辉光（加色），再整串字形（覆盖），字形不会被邻位辉光染色
+  if (cls <= 2) {
+    for (int16_t i = 0; i < n; ++i) {
+      b[0] = buf[i];
+      const int16_t adv = hudTextWidth(f, b);
+      const int16_t penX = blockX + SPEED_PAD + i * slotW + (slotW - adv) / 2;
+      hudDrawTextGlow(s_fb, blockW, blockH, blockX, blockY, f, penX, base, b, pal.glow, 230);
     }
   }
-  push(rx, ry, rw, rh);
+  for (int16_t i = 0; i < n; ++i) {
+    b[0] = buf[i];
+    const int16_t adv = hudTextWidth(f, b);
+    const int16_t penX = blockX + SPEED_PAD + i * slotW + (slotW - adv) / 2;
+    if (cls <= 2) {
+      hudDrawText(s_fb, blockW, blockH, blockX, blockY, f, penX, base, b, pal.top, pal.bot);
+    } else {
+      hudDrawText(s_fb, blockW, blockH, blockX, blockY, f, penX, base, b, C_NODATA_T,
+                  C_NODATA_B);
+    }
+  }
 }
 
 void HudUi::drawSpeed(const HudState &s, bool force) {
@@ -322,32 +386,76 @@ void HudUi::drawSpeed(const HudState &s, bool force) {
   const int16_t n = (int16_t)strlen(buf);
   const int16_t slotW = hudTextWidth(*f, "0");  // 等宽数字槽（'0' 最宽）
   const int16_t base = SPEED_CY + (f->ascent - f->descent) / 2;
+  // 整串合成块（含四周 SPEED_PAD 辉光余量）。最大 234x144=33696 px，仍在 s_fb 内。
+  const int16_t blockW = n * slotW + 2 * SPEED_PAD;
+  const int16_t blockH = f->ascent + f->descent + 2 * SPEED_PAD + 2;
+  const int16_t blockX = SCX - (n * slotW) / 2 - SPEED_PAD;
+  const int16_t blockY = base - f->ascent - SPEED_PAD;
 
-  // 位数或字号变化：清掉旧的所有数字位（极少发生），再全部重画新数字
-  const bool layoutChanged = (n != last_.spdCount) || (fontId != last_.spdFontId);
-  if (last_.spdCount > 0 && (force || layoutChanged)) {
-    const HudFont *of = (last_.spdFontId == 0) ? &hud_font_big2 : &hud_font_big3;
-    const int16_t oldBlockX = SCX - (last_.spdCount * last_.spdSlotW) / 2;
-    for (int16_t i = 0; i < last_.spdCount; ++i) {
-      drawSpeedSlot(*of, oldBlockX, last_.spdSlotW, i, last_.spdBase, 0, 3, false);
+  const bool hasPrev = (last_.spdBlockW > 0 && last_.spdBlockH > 0);
+  const bool geoChanged = force || !hasPrev || fontId != last_.spdFontId ||
+                          n != last_.spdCount || slotW != last_.spdSlotW ||
+                          base != last_.spdBase || blockX != last_.spdBlockX ||
+                          blockY != last_.spdBlockY || blockW != last_.spdBlockW ||
+                          blockH != last_.spdBlockH;
+  const bool colorChanged = (cls != last_.spdCls);
+
+  // 布局/颜色都没变时，找出真正变化的数字位
+  int16_t firstChg = -1, lastChg = -1;
+  if (!geoChanged && !colorChanged) {
+    for (int16_t i = 0; i < n; ++i) {
+      if (buf[i] != last_.spdChars[i]) {
+        if (firstChg < 0) firstChg = i;
+        lastChg = i;
+      }
     }
-    last_.spdSlot[0] = last_.spdSlot[1] = last_.spdSlot[2] = -1;
+    if (firstChg < 0) return;  // 整串一个字符都没变，不渲染也不推送
   }
 
-  const int16_t blockX = SCX - (n * slotW) / 2;
-  for (int16_t i = 0; i < n; ++i) {
-    const char ch = buf[i];
-    const int32_t key = ((int32_t)fontId << 24) | ((int32_t)cls << 20) | (uint8_t)ch;
-    if (!force && key == last_.spdSlot[i]) continue;  // 该位没变，不重绘
-    drawSpeedSlot(*f, blockX, slotW, i, base, ch, (int8_t)cls, true);
-    last_.spdSlot[i] = key;
+  // 位数/字号/位置变化：先把旧块整体清成背景，避免旧位数或旧字号残留在屏幕上
+  if (hasPrev && geoChanged) {
+    hudFill(s_fb, last_.spdBlockW, last_.spdBlockH, C_BG);
+    push(last_.spdBlockX, last_.spdBlockY, last_.spdBlockW, last_.spdBlockH);
+    markDirty(last_.spdBlockX, last_.spdBlockY, last_.spdBlockW, last_.spdBlockH);
   }
+
+#if HUD_UI_PROFILE
+  const uint32_t profRender0 = micros();
+#endif
+  renderSpeedBlock(*f, buf, n, slotW, blockX, blockY, blockW, blockH, base, cls);
+#if HUD_UI_PROFILE
+  const uint32_t profPush0 = micros();
+#endif
+
+  if (geoChanged || colorChanged) {
+    // 整串都可能是新像素：一次推送整块
+    push(blockX, blockY, blockW, blockH);
+    markDirty(blockX, blockY, blockW, blockH);
+  } else {
+    // 只有部分数字位变化：从已合成好的整串画布中截取变化位覆盖的列区间推送。
+    // 每槽列区间 = [该槽起点, 槽尾 + 2*PAD]（覆盖该位居中字形的左右辉光外扩），
+    // 多位变化时取并集一次推完（一个连续矩形，不会出现逐槽从上到下断断续续的刷新）。
+    const int16_t col0 = firstChg * slotW;
+    const int16_t col1 = (lastChg + 1) * slotW + 2 * SPEED_PAD;
+    const int16_t w = col1 - col0;
+    pushSub(blockX + col0, blockY, w, blockH, col0, 0, blockW);
+    markDirty(blockX + col0, blockY, w, blockH);
+  }
+#if HUD_UI_PROFILE
+  g_profRenderUs = (uint32_t)(profPush0 - profRender0);
+  g_profPushUs = (uint32_t)(micros() - profPush0);
+#endif
 
   last_.spdCount = n;
   last_.spdFontId = fontId;
   last_.spdCls = cls;
   last_.spdSlotW = slotW;
   last_.spdBase = base;
+  last_.spdBlockX = blockX;
+  last_.spdBlockY = blockY;
+  last_.spdBlockW = blockW;
+  last_.spdBlockH = blockH;
+  for (int16_t i = 0; i < 4; ++i) last_.spdChars[i] = (i < n) ? buf[i] : 0;
 }
 
 void HudUi::drawSpeedBar(int spd, bool force) {
@@ -355,6 +463,9 @@ void HudUi::drawSpeedBar(int spd, bool force) {
   const int8_t cls = (spd < 0) ? 0 : speedClass((int16_t)spd);
   const int16_t key = (int16_t)(fw * 4 + cls);
   if (!force && key == last_.barKey) return;
+#if HUD_UI_PROFILE
+  const uint32_t profBar0 = micros();
+#endif
 
   const int16_t rx = BAR_X - 2, ry = BAR_Y - 2;
   const int16_t rw = BAR_W + 4, rh = BAR_H + 4;
@@ -371,6 +482,10 @@ void HudUi::drawSpeedBar(int spd, bool force) {
                       (float)fw, (float)BAR_H, r, pal.top, pal.bot);
   }
   push(rx, ry, rw, rh);
+  markDirty(rx, ry, rw, rh);
+#if HUD_UI_PROFILE
+  g_profBarUs = (uint32_t)(micros() - profBar0);
+#endif
   last_.barKey = key;
 }
 
@@ -394,7 +509,8 @@ void HudUi::drawSoc(const HudState &s) {
   } else {
     strcpy(buf, "--");
   }
-  const int16_t rx = 10, ry = 152, rw = 60, rh = 32;
+  // 区域紧贴文字内容（x 15..65，容纳最长 "100%"），不向左多擦，避免削掉 3 位车速首字的辉光
+  const int16_t rx = SOC_X - 1, ry = 152, rw = 51, rh = 32;
   hudFill(s_fb, rw, rh, C_BG);
   const HudRgb col = ok ? C_TEXT : C_DIM;
   hudDrawText(s_fb, rw, rh, rx, ry, hud_font_soc, SOC_X, SOC_BASE, buf, col, col);
