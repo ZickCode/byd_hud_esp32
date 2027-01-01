@@ -53,7 +53,7 @@ class HudUi {
     uint8_t  gear = 255;
     uint8_t  soc = 255;
     uint16_t rangeKm = 0xFFFF;
-    int16_t barKey = -1;   // ILI9341：速度条上次状态（填充宽度*4 + 颜色档，-1=尚未绘制）
+    int16_t barKey = -1;   // ILI9341：电量条上次填充宽度（-1=尚未绘制）
     // ILI9341 车速整串缓存：记录上次布局/字符，只推送发生变化的列区间
     int16_t spdCount = -1;     // 上次数字位数
     int8_t  spdFontId = -1;    // 0=big2 1=big3
@@ -86,7 +86,7 @@ class HudUi {
                int16_t srcStride);
   void markDirty(int16_t x, int16_t y, int16_t w, int16_t h);
   bool dirtyOverlaps(int16_t x, int16_t y, int16_t w, int16_t h) const;
-  void drawSpeedBar(int spd, bool force);
+  void drawSocBar(uint8_t soc, bool force);
   void drawGear(const HudState &s);
   void drawSoc(const HudState &s);
 

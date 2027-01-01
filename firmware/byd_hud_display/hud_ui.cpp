@@ -30,12 +30,13 @@ constexpr int16_t SCREEN_H = 240;
 constexpr HudRgb C_BG        = {8, 10, 16};
 constexpr HudRgb C_TEXT      = {236, 240, 248};   // 档位 / 电量百分比
 constexpr HudRgb C_DIM       = {92, 100, 116};    // 无数据占位
-constexpr HudRgb C_TICK      = {104, 112, 128};   // 速度条刻度
 constexpr HudRgb C_HZ        = {120, 128, 144};   // 顶栏帧率
-constexpr HudRgb C_TRACK     = {27, 31, 42};      // 速度条底轨
+constexpr HudRgb C_TRACK     = {27, 31, 42};      // 电量条底轨
 constexpr HudRgb C_UNIT      = {156, 164, 178};   // km/h
 constexpr HudRgb C_GREEN     = {70, 218, 136};    // 已连接
 constexpr HudRgb C_RED       = {244, 84, 84};     // 未连接
+constexpr HudRgb C_BAR_T     = {250, 252, 255};   // 电量条填充（白，上）
+constexpr HudRgb C_BAR_B     = {208, 216, 232};   // 电量条填充（白，下）
 
 // 车速配色（白渐变 / 警示纯色；黄、红参考红绿灯的纯色）
 struct SpeedPalette {
@@ -55,22 +56,20 @@ constexpr int16_t STATUS_BASE = 20;   // 左上状态基线
 constexpr int16_t GEAR_X     = MARGIN;
 constexpr int16_t GEAR_BASE  = 72;    // 左上档位基线
 constexpr int16_t SOC_X      = MARGIN;
-constexpr int16_t SOC_BASE   = 176;   // 左下电量基线（在速度条上方，不重叠）
-constexpr int16_t UNIT_BASE  = 176;   // 右下 km/h 基线（与电量同高）
+constexpr int16_t LABEL_BASE = 197;   // 底部标签统一基线（电量% 左 / km/h 右，同一字体同一行）
 constexpr int16_t HZ_BASE    = 20;    // 右上帧率基线
 constexpr int16_t SCX        = SCREEN_W / 2;  // 车速水平居中
-constexpr int16_t SPEED_CY   = 106;   // 车速墨迹垂直中心
+constexpr int16_t SPEED_CY   = 108;   // 车速基线中心（2 位墨迹 33~181，3 位 45~169）
 constexpr int16_t SPEED_PAD  = 12;    // 数字块四周留白（容纳辉光外扩，辉光向左最多 12px）
 constexpr int16_t BAR_X      = MARGIN;
 constexpr int16_t BAR_W      = SCREEN_W - 2 * MARGIN;  // 通栏 288，到 304
-constexpr int16_t BAR_Y      = 188;
+constexpr int16_t BAR_Y      = 206;   // 电量条顶部（下方留 18px 边距）
 constexpr int16_t BAR_H      = 16;
 constexpr float   BAR_R      = 8.0f;
-constexpr int16_t BAR_MAX    = 180;   // 速度条满量程 km/h
-constexpr int16_t TICK_BASE  = 226;
+constexpr int16_t BAR_MAX    = 100;   // 电量条满量程 %
 
-// 区域合成缓冲（最大用途：3 位大号车速 217x148 ≈ 32,116 px）
-constexpr int kScratchPx = 34000;
+// 区域合成缓冲（最大用途：2 位大号车速 212x178 ≈ 37,736 px）
+constexpr int kScratchPx = 38000;
 uint16_t s_fb[kScratchPx];
 
 // 顶栏右侧版式（依赖字宽，begin() 里算好）
@@ -102,10 +101,10 @@ inline const SpeedPalette &paletteOf(int8_t cls) {
   return (cls >= 2) ? PAL_RED : (cls == 1 ? PAL_YELLOW : PAL_NORMAL);
 }
 
-inline int16_t barFillWidth(int16_t kmh) {
-  if (kmh <= 0) return 0;
-  if (kmh >= BAR_MAX) return BAR_W;
-  int32_t fw = ((int32_t)kmh * BAR_W + BAR_MAX / 2) / BAR_MAX;
+inline int16_t socFillWidth(int16_t pct) {
+  if (pct <= 0) return 0;
+  if (pct >= BAR_MAX) return BAR_W;
+  int32_t fw = ((int32_t)pct * BAR_W + BAR_MAX / 2) / BAR_MAX;
   return (int16_t)fw;
 }
 
@@ -164,7 +163,7 @@ void HudUi::begin() {
   g_topRegionW = (TOP_RIGHT + 2) - g_topRegionX;
 
   // 右下 km/h 版式
-  g_unitTextW = hudTextWidth(hud_font_unit, "km/h");
+  g_unitTextW = hudTextWidth(hud_font_label, "km/h");
   g_unitRegionX = TOP_RIGHT - g_unitTextW - 8;
   g_unitRegionW = g_unitTextW + 16;
 
@@ -181,37 +180,17 @@ void HudUi::begin() {
 }
 
 void HudUi::drawStatic() {
-  // 单位 km/h
+  // 单位 km/h（原 0~180 速度条刻度已随底部改为电量条而移除）
   drawUnit();
-  // 速度条刻度 0 / 60 / 120 / 180
-  const int16_t rx = 10, ry = 214, rw = 300, rh = 18;
-  hudFill(s_fb, rw, rh, C_BG);
-  const int16_t vals[4] = {0, 60, 120, 180};
-  for (uint8_t k = 0; k < 4; ++k) {
-    char buf[6];
-    snprintf(buf, sizeof(buf), "%d", (int)vals[k]);
-    const int16_t w = hudTextWidth(hud_font_tick, buf);
-    int16_t px;
-    if (k == 0) {
-      px = BAR_X;
-    } else if (k == 3) {
-      px = BAR_X + BAR_W - w;
-    } else {
-      const int16_t cx = BAR_X + (int16_t)lroundf((float)BAR_W * vals[k] / (float)BAR_MAX);
-      px = cx - w / 2;
-    }
-    hudDrawText(s_fb, rw, rh, rx, ry, hud_font_tick, px, TICK_BASE, buf, C_TICK, C_TICK);
-  }
-  push(rx, ry, rw, rh);
 }
 
 void HudUi::drawUnit() {
   const int16_t rx = g_unitRegionX;
-  const int16_t ry = 155;
+  const int16_t ry = 180;
   const int16_t rw = g_unitRegionW;
   const int16_t rh = 26;
   hudFill(s_fb, rw, rh, C_BG);
-  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_unit, TOP_RIGHT - g_unitTextW, UNIT_BASE,
+  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_label, TOP_RIGHT - g_unitTextW, LABEL_BASE,
               "km/h", C_UNIT, C_UNIT);
   push(rx, ry, rw, rh);
 }
@@ -239,13 +218,16 @@ void HudUi::update(const HudState &s, bool linkUp, uint8_t hz, bool force) {
   }
   if (force || validChanged || spd != last_.spd) {
     drawSpeed(s, force);
-    drawSpeedBar(spd, force);
-    // 车速块/速度条可能压到四角元素：只补画真正被覆盖到的，避免每次都把四角全刷一遍
-    if (dirtyOverlaps(g_unitRegionX, 155, g_unitRegionW, 26)) drawUnit();
+    // 底部电量条（0~100%，白色，不随车速变色）
+    drawSocBar(s.soc, force);
+    // 车速块可能压到电量条上缘：若本次推送与电量条区域相交则强制重画
+    if (dirtyOverlaps(BAR_X - 2, BAR_Y - 2, BAR_W + 4, BAR_H + 4)) drawSocBar(s.soc, true);
+    // 车速块/电量条可能压到四角元素：只补画真正被覆盖到的，避免每次都把四角全刷一遍
+    if (dirtyOverlaps(g_unitRegionX, 180, g_unitRegionW, 22)) drawUnit();
     if (dirtyOverlaps(g_topRegionX, 4, g_topRegionW, 22)) drawHz(last_.hz);
     if (dirtyOverlaps(10, 4, 80, 24)) drawStatusText(last_.linkUp);
     if (dirtyOverlaps(10, 38, 40, 42)) drawGear(s);
-    if (dirtyOverlaps(15, 152, 51, 32)) drawSoc(s);
+    if (dirtyOverlaps(15, 180, 51, 22)) drawSoc(s);
     last_.spd = spd;
   }
 
@@ -380,7 +362,7 @@ void HudUi::drawSpeed(const HudState &s, bool force) {
     f = fontId ? &hud_font_big3 : &hud_font_big2;
     cls = speedClass((int16_t)spd);
   } else {
-    strcpy(buf, "---");
+    strcpy(buf, "-");   // 无数据只显示一个横杠
     fontId = 1;
     f = &hud_font_big3;
     cls = 3;
@@ -461,10 +443,9 @@ void HudUi::drawSpeed(const HudState &s, bool force) {
   for (int16_t i = 0; i < 4; ++i) last_.spdChars[i] = (i < n) ? buf[i] : 0;
 }
 
-void HudUi::drawSpeedBar(int spd, bool force) {
-  const int16_t fw = (spd < 0) ? 0 : barFillWidth((int16_t)(spd > 999 ? 999 : spd));
-  const int8_t cls = (spd < 0) ? 0 : speedClass((int16_t)spd);
-  const int16_t key = (int16_t)(fw * 4 + cls);
+void HudUi::drawSocBar(uint8_t soc, bool force) {
+  const int16_t fw = socFillWidth((soc <= 100) ? (int16_t)soc : 0);
+  const int16_t key = fw;
   if (!force && key == last_.barKey) return;
 #if HUD_UI_PROFILE
   const uint32_t profBar0 = micros();
@@ -476,13 +457,12 @@ void HudUi::drawSpeedBar(int spd, bool force) {
   // 底轨
   hudPaintRoundRect(s_fb, rw, rh, (float)(BAR_X - rx), (float)(BAR_Y - ry),
                     (float)BAR_W, (float)BAR_H, BAR_R, C_TRACK, C_TRACK);
-  // 连续填充（圆角随宽度收缩，短条也不会变形）
+  // 连续白色填充（圆角随宽度收缩，短条也不会变形；电量不换色）
   if (fw > 0) {
-    const SpeedPalette &pal = paletteOf(cls);
     float r = BAR_R;
     if (fw * 0.5f < r) r = fw * 0.5f;
     hudPaintRoundRect(s_fb, rw, rh, (float)(BAR_X - rx), (float)(BAR_Y - ry),
-                      (float)fw, (float)BAR_H, r, pal.top, pal.bot);
+                      (float)fw, (float)BAR_H, r, C_BAR_T, C_BAR_B);
   }
   push(rx, ry, rw, rh);
   markDirty(rx, ry, rw, rh);
@@ -512,11 +492,12 @@ void HudUi::drawSoc(const HudState &s) {
   } else {
     strcpy(buf, "--");
   }
-  // 区域紧贴文字内容（x 15..65，容纳最长 "100%"），不向左多擦，避免削掉 3 位车速首字的辉光
-  const int16_t rx = SOC_X - 1, ry = 152, rw = 51, rh = 32;
+  // 区域紧贴文字内容（x 15..66，容纳最长 "100%"），与大车速墨迹完全错开
+  // （2 位墨迹底 181 / 3 位墨迹底 169 + 辉光 ≤181，本区域从 180 起，且标签列与数字墨迹列不重叠）
+  const int16_t rx = SOC_X - 1, ry = 180, rw = 51, rh = 22;
   hudFill(s_fb, rw, rh, C_BG);
   const HudRgb col = ok ? C_TEXT : C_DIM;
-  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_soc, SOC_X, SOC_BASE, buf, col, col);
+  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_label, SOC_X, LABEL_BASE, buf, col, col);
   push(rx, ry, rw, rh);
 }
 
