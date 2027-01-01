@@ -1,11 +1,12 @@
 // ILI9341 320x240 彩屏界面后端（HUD_DISPLAY == HUD_DISPLAY_ILI9341 时编译）
-// 风格：深色底 + 白色抗锯齿窄体（Barlow Condensed）极简布局，参考 WatchHud。
+// 风格：深色底 + 细字重抗锯齿窄体（Barlow Condensed Light）极简布局。
 // 渲染：所有文字/圆角形状先合成到 RGB565 区域缓冲（8-bit alpha 混合、垂直渐变、
 //       大号车速带暖色高斯辉光），再一次推送到屏（drawRGBBitmap），无锯齿、无闪烁。
-// 布局（横屏 320x240）：
-//   顶栏：左「蓝牙已连接 / 等待连接」小字，右帧率数字 + Hz（小号）
-//   左窄栏：P R N D 四个档位（当前档白色 + 下划线）、电池图标、电量百分比
-//   右大区：大号车速（2 位更大 / 3 位稍小）+ km/h + 30 段 0~180 km/h 速度条 + 刻度
+// 布局（横屏 320x240，左右/上下留白约 16px，无分隔线）：
+//   顶栏：左「蓝牙已连接（绿）/ 等待连接（红）」小字，右小号帧率数字 + Hz
+//   左上：单个档位字母（当前档白色，其余隐去）；左下：白色电量百分比
+//   右侧：大号车速（2 位更大 / 3 位稍小）>100 变黄、>144 变红 + km/h
+//         + 连续圆角速度条（0~180 km/h，颜色随车速）+ 刻度
 // 字体：scripts/gen_hud_fonts.py 生成的抗锯齿灰度点阵（hud_fonts.h）。
 #include "hud_ui.h"
 
@@ -26,58 +27,71 @@ constexpr int16_t SCREEN_H = 240;
 
 // ---- 配色 ----
 constexpr HudRgb C_BG        = {8, 10, 16};
-constexpr HudRgb C_TEXT_TOP  = {250, 252, 255};   // 大号车速渐变（上）
-constexpr HudRgb C_TEXT_BOT  = {222, 228, 241};   // 大号车速渐变（下）
-constexpr HudRgb C_TEXT      = {236, 240, 248};   // 档位激活 / 百分比 / 电池
-constexpr HudRgb C_DIM       = {96, 104, 120};    // 未激活档位
-constexpr HudRgb C_TICK      = {105, 113, 128};   // 刻度 / Hz 单位
-constexpr HudRgb C_TOPBAR    = {186, 194, 210};   // 顶栏状态与帧率数字
+constexpr HudRgb C_TEXT      = {236, 240, 248};   // 档位 / 电量百分比
+constexpr HudRgb C_DIM       = {92, 100, 116};    // 无数据占位
+constexpr HudRgb C_TICK      = {104, 112, 128};   // 速度条刻度
+constexpr HudRgb C_HZ        = {120, 128, 144};   // 顶栏帧率
 constexpr HudRgb C_TRACK     = {27, 31, 42};      // 速度条底轨
-constexpr HudRgb C_UNIT      = {160, 168, 182};   // km/h
-constexpr HudRgb C_GLOW      = {70, 58, 42};      // 车速暖色辉光（加色）
+constexpr HudRgb C_UNIT      = {156, 164, 178};   // km/h
+constexpr HudRgb C_GREEN     = {70, 218, 136};    // 已连接
+constexpr HudRgb C_RED       = {244, 84, 84};     // 未连接
+
+// 车速配色（白 / 黄 / 红）
+struct SpeedPalette {
+  HudRgb top, bot, glow;
+};
+constexpr SpeedPalette PAL_NORMAL = {{250, 252, 255}, {224, 230, 242}, {70, 58, 42}};
+constexpr SpeedPalette PAL_YELLOW = {{255, 224, 118}, {246, 188, 64},  {84, 62, 20}};
+constexpr SpeedPalette PAL_RED    = {{255, 152, 140}, {236, 72, 72},   {86, 24, 24}};
 constexpr HudRgb C_NODATA_T  = {150, 158, 173};   // 无效车速（上）
 constexpr HudRgb C_NODATA_B  = {112, 120, 136};   // 无效车速（下）
 
 // ---- 版式 ----
-constexpr int16_t TOP_BASE   = 21;
-constexpr int16_t TOP_RIGHT  = 308;
-constexpr int16_t STATUS_X   = 12;
-constexpr int16_t RCX        = 208;   // 右大区水平中心
-constexpr int16_t SPEED_CY   = 100;   // 车速墨迹垂直中心
-constexpr int16_t UNIT_BASE  = 190;   // km/h 基线
-constexpr int16_t BAR_SEGS   = 30;    // 0..180 km/h，每段 6 km/h
-constexpr int16_t BAR_MAX    = 180;
-constexpr int16_t BAR_SEG_W  = 5;
-constexpr int16_t BAR_PITCH  = 7;
-constexpr int16_t BAR_X0     = 104;
-constexpr int16_t BAR_Y      = 202;
-constexpr int16_t BAR_H      = 13;
-constexpr int16_t TICK_BASE  = 233;
-constexpr int16_t LCX        = 48;    // 左窄栏水平中心
-constexpr int16_t GEAR_BASE  = 84;
-constexpr int16_t GEAR_UL_Y  = 92;
-constexpr int16_t GEAR_UL_W  = 16;
-constexpr int16_t GEAR_UL_H  = 3;
-constexpr int16_t BATT_X = 16, BATT_Y = 124, BATT_W = 56, BATT_H = 30, BATT_R = 8;
-constexpr int16_t BATT_NUB_X = 72, BATT_NUB_Y = 132, BATT_NUB_W = 6, BATT_NUB_H = 14;
-constexpr int16_t BATT_IN_X = 22, BATT_IN_Y = 130, BATT_IN_W = 44, BATT_IN_H = 18;
-constexpr int16_t SOC_BASE   = 208;
+constexpr int16_t MARGIN     = 16;    // 屏幕四周留白
+constexpr int16_t TOP_BASE   = 20;    // 顶栏基线
+constexpr int16_t TOP_RIGHT  = SCREEN_W - MARGIN;
+constexpr int16_t STATUS_X   = MARGIN;
+constexpr int16_t GEAR_X     = MARGIN;
+constexpr int16_t GEAR_BASE  = 78;    // 档位左上角基线
+constexpr int16_t SOC_X      = MARGIN;
+constexpr int16_t SOC_BASE   = 224;   // 电量左下角基线
+constexpr int16_t RCX        = 200;   // 右侧车速区水平中心（96..304）
+constexpr int16_t SPEED_CY   = 95;    // 车速墨迹垂直中心
+constexpr int16_t UNIT_BASE  = 182;   // km/h 基线
+constexpr int16_t BAR_X      = 96;
+constexpr int16_t BAR_W      = 208;   // 到 304，右留白 16
+constexpr int16_t BAR_Y      = 190;
+constexpr int16_t BAR_H      = 14;
+constexpr float   BAR_R      = 7.0f;
+constexpr int16_t BAR_MAX    = 180;   // 速度条满量程 km/h
+constexpr int16_t TICK_BASE  = 224;
 
-// 区域合成缓冲（最大用途：2 位大号车速 202x164 ≈ 33,128 px）
+// 区域合成缓冲（最大用途：2 位大号车速 188x167 ≈ 31,396 px）
 constexpr int kScratchPx = 34000;
 uint16_t s_fb[kScratchPx];
 
 // 顶栏右侧版式（依赖字宽，begin() 里算好）
-int16_t g_topHzX = 293;
-int16_t g_topNumRight = 291;
-int16_t g_topSlotX = 267;
-int16_t g_topRegionX = 265;
-int16_t g_topRegionW = 46;
+int16_t g_topHzX = 0;
+int16_t g_topNumRight = 0;
+int16_t g_topRegionX = 0;
+int16_t g_topRegionW = 0;
 
-int16_t speedBarCount(int16_t kmh) {
+// 车速分档：0 = 正常（白），1 = 黄（>100），2 = 红（>144）
+inline int8_t speedClass(int16_t kmh) {
+  if (kmh > 144) return 2;
+  if (kmh > 100) return 1;
+  return 0;
+}
+
+inline const SpeedPalette &paletteOf(int8_t cls) {
+  return (cls >= 2) ? PAL_RED : (cls == 1 ? PAL_YELLOW : PAL_NORMAL);
+}
+
+inline int16_t barFillWidth(int16_t kmh) {
   if (kmh <= 0) return 0;
-  if (kmh >= BAR_MAX) return BAR_SEGS;
-  return (int16_t)(((int32_t)kmh * BAR_SEGS + BAR_MAX / 2) / BAR_MAX);
+  if (kmh >= BAR_MAX) return BAR_W;
+  int32_t fw = ((int32_t)kmh * BAR_W + BAR_MAX / 2) / BAR_MAX;
+  return (int16_t)fw;
 }
 
 // 直接走 SPI 读控制器寄存器（tft_ 库初始化前调用，只读不改屏状态）
@@ -136,9 +150,8 @@ void HudUi::begin() {
   const int16_t hzW = hudTextWidth(hud_font_top, "Hz");
   const int16_t digitW = hudTextWidth(hud_font_top, "0");
   g_topHzX = TOP_RIGHT - hzW;
-  g_topNumRight = g_topHzX - 2;
-  g_topSlotX = g_topNumRight - 3 * digitW;
-  g_topRegionX = g_topSlotX - 3;
+  g_topNumRight = g_topHzX - 4;
+  g_topRegionX = g_topNumRight - 3 * digitW - 4;
   g_topRegionW = (TOP_RIGHT + 2) - g_topRegionX;
 
   drawStatic();
@@ -156,46 +169,34 @@ void HudUi::begin() {
 void HudUi::drawStatic() {
   // 单位 km/h
   drawUnit();
-  // 刻度 0 / 60 / 120 / 180
-  {
-    const int16_t rx = 96, ry = 218, rw = 224, rh = 22;
-    hudFill(s_fb, rw, rh, C_BG);
-    const int16_t x1 = BAR_X0 + BAR_SEGS * BAR_PITCH - 2 - 1;
-    const int16_t vals[4] = {0, 60, 120, 180};
-    for (uint8_t k = 0; k < 4; ++k) {
-      char buf[6];
-      snprintf(buf, sizeof(buf), "%d", (int)vals[k]);
-      const int16_t w = hudTextWidth(hud_font_tick, buf);
-      int16_t px;
-      if (k == 0) {
-        px = BAR_X0;
-      } else if (k == 3) {
-        px = x1 - w + 1;
-      } else {
-        const int16_t cx = BAR_X0 + (int16_t)lroundf((float)(x1 - BAR_X0) * vals[k] / (float)BAR_MAX);
-        px = cx - w / 2;
-      }
-      hudDrawText(s_fb, rw, rh, rx, ry, hud_font_tick, px, TICK_BASE, buf, C_TICK, C_TICK);
+  // 速度条刻度 0 / 60 / 120 / 180
+  const int16_t rx = 90, ry = 214, rw = 216, rh = 20;
+  hudFill(s_fb, rw, rh, C_BG);
+  const int16_t vals[4] = {0, 60, 120, 180};
+  for (uint8_t k = 0; k < 4; ++k) {
+    char buf[6];
+    snprintf(buf, sizeof(buf), "%d", (int)vals[k]);
+    const int16_t w = hudTextWidth(hud_font_tick, buf);
+    int16_t px;
+    if (k == 0) {
+      px = BAR_X;
+    } else if (k == 3) {
+      px = BAR_X + BAR_W - w;
+    } else {
+      const int16_t cx = BAR_X + (int16_t)lroundf((float)BAR_W * vals[k] / (float)BAR_MAX);
+      px = cx - w / 2;
     }
-    push(rx, ry, rw, rh);
+    hudDrawText(s_fb, rw, rh, rx, ry, hud_font_tick, px, TICK_BASE, buf, C_TICK, C_TICK);
   }
-  // 电池外框（极柱 + 挖空；内部填充由 drawSoc 绘制）
-  {
-    const int16_t rx = 12, ry = 120, rw = 72, rh = 40;
-    hudFill(s_fb, rw, rh, C_BG);
-    hudPaintRoundRect(s_fb, rw, rh, BATT_X - rx, BATT_Y - ry, BATT_W, BATT_H, BATT_R, C_TEXT, C_TEXT);
-    hudPaintRoundRect(s_fb, rw, rh, BATT_NUB_X - rx, BATT_NUB_Y - ry, BATT_NUB_W, BATT_NUB_H, 2.5f, C_TEXT, C_TEXT);
-    hudPaintRoundRect(s_fb, rw, rh, (BATT_X + 3) - rx, (BATT_Y + 3) - ry, BATT_W - 6, BATT_H - 6, 5.5f, C_BG, C_BG);
-    push(rx, ry, rw, rh);
-  }
+  push(rx, ry, rw, rh);
 }
 
 void HudUi::drawUnit() {
   const int16_t textW = hudTextWidth(hud_font_unit, "km/h");
-  const int16_t rx = RCX - textW / 2 - 6;
-  const int16_t ry = 168;
-  const int16_t rw = textW + 12;
-  const int16_t rh = 28;
+  const int16_t rx = RCX - textW / 2 - 8;
+  const int16_t ry = 165;
+  const int16_t rw = textW + 16;
+  const int16_t rh = 22;
   hudFill(s_fb, rw, rh, C_BG);
   hudDrawText(s_fb, rw, rh, rx, ry, hud_font_unit, RCX - textW / 2, UNIT_BASE,
               "km/h", C_UNIT, C_UNIT);
@@ -224,19 +225,19 @@ void HudUi::update(const HudState &s, bool linkUp, uint8_t hz, bool force) {
   }
   if (force || validChanged || spd != last_.spd) {
     drawSpeed(s);
-    drawSpeedBar(spd);
+    drawSpeedBar(spd, force);
     drawUnit();
     drawHz(last_.hz);
     last_.spd = spd;
   }
 
-  // ---- 档位（P R N D）----
+  // ---- 档位（左上角单个字母）----
   if (force || validChanged || s.gear != last_.gear) {
     drawGear(s);
     last_.gear = s.gear;
   }
 
-  // ---- 电量（电池填充 + 百分比）----
+  // ---- 电量百分比（左下角）----
   if (force || validChanged || s.soc != last_.soc) {
     drawSoc(s);
     last_.soc = s.soc;
@@ -248,10 +249,11 @@ void HudUi::update(const HudState &s, bool linkUp, uint8_t hz, bool force) {
 }
 
 void HudUi::drawStatusText(bool linkUp) {
-  const int16_t rx = 6, ry = 4, rw = 88, rh = 24;
+  const int16_t rx = 10, ry = 4, rw = 80, rh = 24;
+  const HudRgb col = linkUp ? C_GREEN : C_RED;
   hudFill(s_fb, rw, rh, C_BG);
   hudDrawText(s_fb, rw, rh, rx, ry, hud_font_cn, STATUS_X, TOP_BASE,
-              linkUp ? "蓝牙已连接" : "等待连接", C_TOPBAR, C_TOPBAR);
+              linkUp ? "蓝牙已连接" : "等待连接", col, col);
   push(rx, ry, rw, rh);
 }
 
@@ -261,8 +263,8 @@ void HudUi::drawHz(uint8_t hz) {
   const int16_t nw = hudTextWidth(hud_font_top, buf);
   const int16_t rx = g_topRegionX, ry = 4, rw = g_topRegionW, rh = 22;
   hudFill(s_fb, rw, rh, C_BG);
-  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_top, g_topNumRight - nw, TOP_BASE, buf, C_TOPBAR, C_TOPBAR);
-  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_top, g_topHzX, TOP_BASE, "Hz", C_TICK, C_TICK);
+  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_top, g_topNumRight - nw, TOP_BASE, buf, C_HZ, C_HZ);
+  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_top, g_topHzX, TOP_BASE, "Hz", C_HZ, C_HZ);
   push(rx, ry, rw, rh);
 }
 
@@ -270,11 +272,12 @@ void HudUi::drawSpeed(const HudState &s) {
   char buf[8];
   const bool ok = s.valid;
   const HudFont *f = &hud_font_big3;
+  int16_t spd = 0;
   if (ok) {
-    int spd = (int)lroundf(s.speedKmh);
+    spd = (int16_t)lroundf(s.speedKmh);
     if (spd < 0) spd = 0;
     if (spd > 999) spd = 999;
-    snprintf(buf, sizeof(buf), "%d", spd);
+    snprintf(buf, sizeof(buf), "%d", (int)spd);
     f = (spd >= 100) ? &hud_font_big3 : &hud_font_big2;
   } else {
     strcpy(buf, "---");
@@ -294,85 +297,64 @@ void HudUi::drawSpeed(const HudState &s) {
 
   hudFill(s_fb, rw, rh, C_BG);
   if (ok) {
-    hudDrawTextGlow(s_fb, rw, rh, rx, ry, *f, penX, base, buf, C_GLOW, 230);
-    hudDrawText(s_fb, rw, rh, rx, ry, *f, penX, base, buf, C_TEXT_TOP, C_TEXT_BOT);
+    const SpeedPalette &pal = paletteOf(speedClass(spd));
+    hudDrawTextGlow(s_fb, rw, rh, rx, ry, *f, penX, base, buf, pal.glow, 230);
+    hudDrawText(s_fb, rw, rh, rx, ry, *f, penX, base, buf, pal.top, pal.bot);
   } else {
     hudDrawText(s_fb, rw, rh, rx, ry, *f, penX, base, buf, C_NODATA_T, C_NODATA_B);
   }
   push(rx, ry, rw, rh);
 }
 
-void HudUi::drawSpeedBar(int spd) {
-  const int16_t lit = (spd < 0) ? 0 : speedBarCount((int16_t)(spd > 999 ? 999 : spd));
-  if (lit == last_.barLit) return;
-  const int16_t rx = 100, ry = 198, rw = 216, rh = 22;
+void HudUi::drawSpeedBar(int spd, bool force) {
+  const int16_t fw = (spd < 0) ? 0 : barFillWidth((int16_t)(spd > 999 ? 999 : spd));
+  const int8_t cls = (spd < 0) ? 0 : speedClass((int16_t)spd);
+  const int16_t key = (int16_t)(fw * 4 + cls);
+  if (!force && key == last_.barKey) return;
+
+  const int16_t rx = BAR_X - 2, ry = BAR_Y - 2;
+  const int16_t rw = BAR_W + 4, rh = BAR_H + 4;
   hudFill(s_fb, rw, rh, C_BG);
-  for (int16_t i = 0; i < BAR_SEGS; ++i) {
-    hudPaintRoundRect(s_fb, rw, rh, (float)(BAR_X0 - rx + i * BAR_PITCH), (float)(BAR_Y - ry),
-                      BAR_SEG_W, BAR_H, 2.5f, C_TRACK, C_TRACK);
-  }
-  for (int16_t i = 0; i < lit; ++i) {
-    hudPaintRoundRect(s_fb, rw, rh, (float)(BAR_X0 - rx + i * BAR_PITCH), (float)(BAR_Y - ry),
-                      BAR_SEG_W, BAR_H, 2.5f, C_TEXT_TOP, C_TEXT_BOT);
+  // 底轨
+  hudPaintRoundRect(s_fb, rw, rh, (float)(BAR_X - rx), (float)(BAR_Y - ry),
+                    (float)BAR_W, (float)BAR_H, BAR_R, C_TRACK, C_TRACK);
+  // 连续填充（圆角随宽度收缩，短条也不会变形）
+  if (fw > 0) {
+    const SpeedPalette &pal = paletteOf(cls);
+    float r = BAR_R;
+    if (fw * 0.5f < r) r = fw * 0.5f;
+    hudPaintRoundRect(s_fb, rw, rh, (float)(BAR_X - rx), (float)(BAR_Y - ry),
+                      (float)fw, (float)BAR_H, r, pal.top, pal.bot);
   }
   push(rx, ry, rw, rh);
-  last_.barLit = lit;
+  last_.barKey = key;
 }
 
 void HudUi::drawGear(const HudState &s) {
-  const int16_t rx = 0, ry = 50, rw = 96, rh = 50;
+  const int16_t rx = 10, ry = 40, rw = 44, rh = 46;
   hudFill(s_fb, rw, rh, C_BG);
-  const int8_t active = (s.valid && s.gear <= 3) ? (int8_t)s.gear : -1;
+  const bool ok = s.valid && s.gear <= 3;
   const char *names = "PRND";
-  const int16_t totalW = hudTextWidth(hud_font_gear, names);
-  int16_t x = LCX - totalW / 2;
-  for (int8_t i = 0; i < 4; ++i) {
-    char ch[2] = {names[i], 0};
-    const int16_t adv = hudTextWidth(hud_font_gear, ch);
-    const HudRgb col = (i == active) ? C_TEXT : C_DIM;
-    hudDrawText(s_fb, rw, rh, rx, ry, hud_font_gear, x, GEAR_BASE, ch, col, col);
-    if (i == active) {
-      hudPaintRoundRect(s_fb, rw, rh, (float)(x + adv / 2 - GEAR_UL_W / 2), (float)(GEAR_UL_Y - ry),
-                        GEAR_UL_W, GEAR_UL_H, 1.5f, C_TEXT, C_TEXT);
-    }
-    x += adv;
-  }
+  char ch[2] = {'-', 0};
+  if (ok) ch[0] = names[s.gear];
+  const HudRgb col = ok ? C_TEXT : C_DIM;
+  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_gear, GEAR_X, GEAR_BASE, ch, col, col);
   push(rx, ry, rw, rh);
 }
 
 void HudUi::drawSoc(const HudState &s) {
   const bool ok = s.valid && s.soc <= 100;
-
-  // ---- 电量百分比 ----
-  {
-    char buf[8];
-    if (ok) {
-      snprintf(buf, sizeof(buf), "%u%%", (unsigned)s.soc);
-    } else {
-      strcpy(buf, "--");
-    }
-    const int16_t rx = 8, ry = 180, rw = 80, rh = 36;
-    const int16_t w = hudTextWidth(hud_font_soc, buf);
-    hudFill(s_fb, rw, rh, C_BG);
-    hudDrawText(s_fb, rw, rh, rx, ry, hud_font_soc, LCX - w / 2, SOC_BASE, buf, C_TEXT, C_TEXT);
-    push(rx, ry, rw, rh);
+  char buf[8];
+  if (ok) {
+    snprintf(buf, sizeof(buf), "%u%%", (unsigned)s.soc);
+  } else {
+    strcpy(buf, "--");
   }
-
-  // ---- 电池内部填充（区域限制在挖空内部，不碰外框）----
-  {
-    int16_t fw = 0;
-    if (ok && s.soc > 0) {
-      fw = (int16_t)((uint32_t)BATT_IN_W * s.soc / 100);
-      if (fw < 5) fw = 5;
-    }
-    const int16_t rx = 21, ry = 129, rw = 46, rh = 21;
-    hudFill(s_fb, rw, rh, C_BG);
-    if (fw > 0) {
-      hudPaintRoundRect(s_fb, rw, rh, (float)(BATT_IN_X - rx), (float)(BATT_IN_Y - ry),
-                        fw, BATT_IN_H, 3.5f, C_TEXT_TOP, C_TEXT_BOT);
-    }
-    push(rx, ry, rw, rh);
-  }
+  const int16_t rx = 10, ry = 195, rw = 84, rh = 36;
+  hudFill(s_fb, rw, rh, C_BG);
+  const HudRgb col = ok ? C_TEXT : C_DIM;
+  hudDrawText(s_fb, rw, rh, rx, ry, hud_font_soc, SOC_X, SOC_BASE, buf, col, col);
+  push(rx, ry, rw, rh);
 }
 
 #endif  // HUD_DISPLAY == HUD_DISPLAY_ILI9341

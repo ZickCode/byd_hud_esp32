@@ -27,21 +27,21 @@ GLOW_BLUR = 4.5        # 高斯模糊半径（原分辨率像素）
 
 # (C 名, 字体文件/路径, 字号, 字符集, x 压缩比例, 是否生成辉光)
 FONTS = [
-    dict(name="hud_font_big2", file="BarlowCondensed-Bold.ttf", size=192,
+    dict(name="hud_font_big2", file="BarlowCondensed-Light.ttf", size=192,
          chars="0123456789", scale=1.0, glow=True),
-    dict(name="hud_font_big3", file="BarlowCondensed-Bold.ttf", size=160,
+    dict(name="hud_font_big3", file="BarlowCondensed-Light.ttf", size=160,
          chars="0123456789-", scale=0.93, glow=True),
-    dict(name="hud_font_gear", file="BarlowCondensed-Bold.ttf", size=36,
+    dict(name="hud_font_gear", file="BarlowCondensed-Light.ttf", size=46,
          chars="PRND-", scale=1.0, glow=False),
-    dict(name="hud_font_soc", file="BarlowCondensed-SemiBold.ttf", size=30,
+    dict(name="hud_font_soc", file="BarlowCondensed-Light.ttf", size=34,
          chars="0123456789%-", scale=1.0, glow=False),
-    dict(name="hud_font_unit", file="BarlowCondensed-Medium.ttf", size=22,
+    dict(name="hud_font_unit", file="BarlowCondensed-Light.ttf", size=20,
          chars="kmh/", scale=1.0, glow=False),
-    dict(name="hud_font_top", file="BarlowCondensed-SemiBold.ttf", size=17,
+    dict(name="hud_font_top", file="BarlowCondensed-Regular.ttf", size=13,
          chars="0123456789Hz", scale=1.0, glow=False),
-    dict(name="hud_font_tick", file="BarlowCondensed-Medium.ttf", size=13,
+    dict(name="hud_font_tick", file="BarlowCondensed-Regular.ttf", size=12,
          chars="0123456789", scale=1.0, glow=False),
-    dict(name="hud_font_cn", path=YUANTI, index=2, size=14,
+    dict(name="hud_font_cn", path=YUANTI, index=0, size=12,
          chars="等待连接蓝牙已", scale=1.0, glow=False),
 ]
 
