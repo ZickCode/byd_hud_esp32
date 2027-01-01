@@ -28,7 +28,8 @@ struct HudState {
 #endif
 
 // HUD 界面：编译期按 config.h 的 HUD_DISPLAY 选择后端
-//   - ILI9341 320x240 彩屏（hud_ui.cpp）：白色圆体字极简布局（大号车速 + 档位/电量）
+//   - ILI9341 320x240 彩屏（hud_ui.cpp）：白色圆体字极简布局
+//       （右大区车速 + km/h + 速度条；左窄栏 P R N D 档位 + 电池图标 + 百分比）
 //   - SSD1306 128x64 OLED（hud_ui_oled.cpp）：紧凑单色布局，只重绘变化区域、按需刷屏
 // 两个后端共用同一套公开接口，主程序不需要关心具体屏幕。
 class HudUi {
@@ -50,12 +51,13 @@ class HudUi {
     uint8_t  gear = 255;
     uint8_t  soc = 255;
     uint16_t rangeKm = 0xFFFF;
-    // ILI9341 动态文字上次绘制的横向跨度（防残影/防闪烁，OLED 后端不用）
+    // ILI9341 动态元素缓存（防残影/防闪烁/增量重绘，OLED 后端不用）
     int16_t spdL = 0, spdR = 0;
-    int16_t gearL = 0, gearR = 0;
     int16_t socL = 0, socR = 0;
     int16_t hzL = 0, hzR = 0;
-    bool spdOk = false, gearOk = false, socOk = false, hzOk = false;
+    bool spdOk = false, socOk = false, hzOk = false;
+    int16_t barLit = -1;   // 速度条上次点亮的段数（-1=尚未绘制）
+    int16_t battW = -1;    // 电池内部上次填充宽度（-1=尚未绘制）
   } last_;
 
   U8G2_FOR_ADAFRUIT_GFX u8g2_;
@@ -65,6 +67,7 @@ class HudUi {
   void drawStatusText(bool linkUp);
   void drawHz(uint8_t hz);
   void drawSpeed(const HudState &s);
+  void drawSpeedBar(int spd);
   void drawGear(const HudState &s);
   void drawSoc(const HudState &s);
 

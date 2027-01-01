@@ -23,17 +23,19 @@ YUANTI = (
 # (C 名, 字体路径, ttc index, variation, 像素字号, 字符集, x 压缩比例 / 目标总宽, 阈值)
 FONTS = [
     dict(name="hud_font_big", path=SF_ROUNDED, index=0, vari="Medium", size=152,
-         chars="0123456789-", target_adv3=228, thresh=120),
-    dict(name="hud_font_gear", path=SF_ROUNDED, index=0, vari="Medium", size=80,
+         chars="0123456789-", target_adv3=210, thresh=120),
+    dict(name="hud_font_gear", path=SF_ROUNDED, index=0, vari="Medium", size=34,
          chars="PRND-", scale=1.0, thresh=120),
-    dict(name="hud_font_soc", path=SF_ROUNDED, index=0, vari="Medium", size=30,
+    dict(name="hud_font_soc", path=SF_ROUNDED, index=0, vari="Medium", size=28,
          chars="0123456789%-", scale=1.0, thresh=120),
-    dict(name="hud_font_unit", path=SF_ROUNDED, index=0, vari="Medium", size=32,
+    dict(name="hud_font_unit", path=SF_ROUNDED, index=0, vari="Medium", size=26,
          chars="kmh/", scale=1.0, thresh=120),
-    dict(name="hud_font_top", path=SF_ROUNDED, index=0, vari="Medium", size=24,
+    dict(name="hud_font_top", path=SF_ROUNDED, index=0, vari="Medium", size=18,
          chars="0123456789Hz", scale=1.0, thresh=120),
-    dict(name="hud_font_cn", path=YUANTI, index=2, vari=None, size=17,
-         chars="等待连接蓝牙已实时接收帧率", scale=1.0, thresh=96),
+    dict(name="hud_font_tick", path=SF_ROUNDED, index=0, vari="Medium", size=14,
+         chars="0123456789", scale=1.0, thresh=120),
+    dict(name="hud_font_cn", path=YUANTI, index=2, vari=None, size=14,
+         chars="等待连接蓝牙已", scale=1.0, thresh=96),
 ]
 
 
