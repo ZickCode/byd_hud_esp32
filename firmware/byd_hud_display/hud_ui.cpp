@@ -1,4 +1,8 @@
 // ILI9341 320x240 彩屏界面后端（HUD_DISPLAY == HUD_DISPLAY_ILI9341 时编译）
+// 风格：深色底 + 白色圆体文字，无七段液晶效果。
+// 布局：顶部一行（连接状态 / 实时接收帧率）；左侧大号车速 + 居中 km/h；
+//       右侧窄列（档位 / 电量百分比 + 电量条）。
+// 字体：由 scripts/gen_hud_fonts.py 从圆体生成的 1bpp 点阵（hud_fonts.h）。
 #include "hud_ui.h"
 
 #if HUD_DISPLAY == HUD_DISPLAY_ILI9341
@@ -9,67 +13,135 @@
 #include <string.h>
 
 #include "config.h"
+#include "hud_fonts.h"
 
 namespace {
 
 constexpr int16_t SCREEN_W = 320;
 constexpr int16_t SCREEN_H = 240;
-constexpr int16_t STATUS_H = 30;
 
 constexpr uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
   return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 }
 
-// 夜航主题（与车机端 App 的琥珀色暗色主题一致）
-constexpr uint16_t COL_BG         = rgb565(9, 11, 17);
-constexpr uint16_t COL_PANEL      = rgb565(17, 21, 31);
-constexpr uint16_t COL_LINE       = rgb565(38, 45, 62);
-constexpr uint16_t COL_GHOST      = rgb565(28, 33, 47);   // 数码管未点亮段
-constexpr uint16_t COL_AMBER      = rgb565(255, 176, 32);
-constexpr uint16_t COL_AMBER_DIM  = rgb565(170, 116, 28);
-constexpr uint16_t COL_DIM        = rgb565(112, 122, 142);
-constexpr uint16_t COL_TEXT       = rgb565(236, 240, 248);
-constexpr uint16_t COL_GREEN      = rgb565(52, 211, 153);
-constexpr uint16_t COL_RED        = rgb565(248, 113, 113);
-constexpr uint16_t COL_CYAN       = rgb565(56, 189, 248);
+constexpr uint16_t COL_BG    = rgb565(9, 11, 17);
+constexpr uint16_t COL_LINE  = rgb565(38, 45, 62);
+constexpr uint16_t COL_GHOST = rgb565(28, 33, 47);
+constexpr uint16_t COL_TEXT  = rgb565(240, 244, 250);
 
-// ---- 布局：320x240 横屏 ----
-// 顶部状态栏 0..30；左侧车速区 x 0..204；竖向分隔线 x=205；右侧信息区 x 214..306
-constexpr int16_t SEP_X = 205;
-constexpr int16_t SEP_Y = 42;
-constexpr int16_t SEP_H = 186;
+// ---- 版式 ----
+constexpr int16_t DIVIDER_Y   = 38;    // 顶部状态栏下沿
+constexpr int16_t DIVIDER_X   = 234;   // 左侧车速区 / 右侧档位电量区 分隔线
+constexpr int16_t DIVIDER_Y0  = 54;
+constexpr int16_t DIVIDER_H   = 174;
+constexpr int16_t TOP_BASE    = 25;    // 顶部文字基线
+constexpr int16_t TOP_RIGHT   = 308;   // 顶部右侧对齐边
+constexpr int16_t STATUS_X    = 14;
+constexpr int16_t LEFT_CX     = 117;   // 左侧区域水平中心（0..234）
+constexpr int16_t RIGHT_CX    = 277;   // 右侧列水平中心（246..308）
+constexpr int16_t SPEED_BASE  = 170;   // 大号车速基线（墨迹约 y=60..172）
+constexpr int16_t UNIT_BASE   = 222;   // km/h 基线
+constexpr int16_t GEAR_BASE   = 120;
+constexpr int16_t SOC_BASE    = 162;
+constexpr int16_t BAR_X = 246, BAR_Y = 178, BAR_W = 62, BAR_H = 10;
 
-constexpr int16_t SPEED_LABEL_X = 16;
-constexpr int16_t SPEED_LABEL_BASELINE = 56;
+// 顶部右侧版式（依赖字宽，begin() 里算好）
+int16_t g_topLabelX = 120;
+int16_t g_topNumRight = 276;
+int16_t g_topHzX = 278;
 
-// 三位七段数码管：3*54 + 2*10 = 182，居中于左侧 204 宽区域
-constexpr int16_t SPEED_X = 11;
-constexpr int16_t SPEED_Y = 64;
-constexpr int16_t SPEED_W = 54;
-constexpr int16_t SPEED_H = 112;
-constexpr int16_t SPEED_T = 11;
-constexpr int16_t SPEED_GAP = 10;
-constexpr int16_t UNIT_X = 16;
-constexpr int16_t UNIT_Y = 188;
+// ---- 点阵字工具 ----
+uint32_t nextUtf8(const char *&s) {
+  const uint8_t *p = reinterpret_cast<const uint8_t *>(s);
+  uint32_t cp;
+  if (p[0] < 0x80) {
+    cp = p[0];
+    s += 1;
+  } else if ((p[0] & 0xE0) == 0xC0) {
+    cp = ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F);
+    s += 2;
+  } else if ((p[0] & 0xF0) == 0xE0) {
+    cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+    s += 3;
+  } else {
+    cp = 0;
+    s += 4;
+  }
+  return cp;
+}
 
-constexpr int16_t SIDE_X = 214;
-constexpr int16_t SIDE_W = 92;
-constexpr int16_t SIDE_R = SIDE_X + SIDE_W;   // 306
+const HudGlyph *findGlyph(const HudFont &f, uint32_t cp) {
+  for (uint8_t i = 0; i < f.count; ++i) {
+    if (f.glyphs[i].cp == cp) return &f.glyphs[i];
+  }
+  return nullptr;
+}
 
-constexpr int16_t GEAR_X = SIDE_X;
-constexpr int16_t GEAR_Y = 40;
-constexpr int16_t GEAR_W = SIDE_W;
-constexpr int16_t GEAR_H = 76;
-constexpr int16_t GEAR_R = 10;
+int16_t textWidth(const HudFont &f, const char *s) {
+  int16_t w = 0;
+  while (*s) {
+    const HudGlyph *g = findGlyph(f, nextUtf8(s));
+    if (g) w += g->adv;
+  }
+  return w;
+}
 
-constexpr int16_t SOC_LABEL_BASELINE = 140;
-constexpr int16_t SOC_VAL_Y = 143;
-constexpr int16_t BAR_Y = 165;
-constexpr int16_t BAR_H = 8;
+// 把 1bpp 字形按行拆成连续 1 段，用 drawFastHLine 输出（SPI 调用少、速度快）
+void drawGlyphInk(Adafruit_ILI9341 &tft, const HudGlyph &g, int16_t penX, int16_t baseline, uint16_t color) {
+  if (g.w == 0) return;
+  const uint8_t rowBytes = (uint8_t)((g.w + 7) >> 3);
+  for (uint8_t y = 0; y < g.h; ++y) {
+    const uint8_t *row = g.bits + (uint16_t)y * rowBytes;
+    int16_t x = 0;
+    while (x < g.w) {
+      while (x < g.w && !(row[x >> 3] & (0x80 >> (x & 7)))) ++x;
+      const int16_t start = x;
+      while (x < g.w && (row[x >> 3] & (0x80 >> (x & 7)))) ++x;
+      if (x > start) {
+        tft.drawFastHLine(penX + g.xoff + start, baseline + g.yoff + y, x - start, color);
+      }
+    }
+  }
+}
 
-constexpr int16_t RANGE_LABEL_BASELINE = 196;
-constexpr int16_t RANGE_VAL_Y = 198;
-constexpr int16_t VAL_H = 16;   // 2 号字体行高
+// 静态文字（只画墨迹，背景由调用方保证）
+void drawText(Adafruit_ILI9341 &tft, const HudFont &f, int16_t x, int16_t baseline,
+              const char *s, uint16_t color) {
+  while (*s) {
+    const HudGlyph *g = findGlyph(f, nextUtf8(s));
+    if (!g) continue;
+    drawGlyphInk(tft, *g, x, baseline, color);
+    x += g->adv;
+  }
+}
+
+// 动态文字重绘（防闪 + 无残影）：
+//  - 逐字先擦掉自己的前进格（背景色）再画新墨迹，避免整段先清空造成的闪白；
+//  - 新旧文字宽度不同时，额外擦掉旧文字左右多出来的部分。
+void drawTextTracked(Adafruit_ILI9341 &tft, const HudFont &f, int16_t penX, int16_t baseline,
+                     const char *s, uint16_t color, uint16_t bg,
+                     int16_t &oldL, int16_t &oldR, bool &oldOk) {
+  const int16_t bandTop = baseline - f.ascent;
+  const int16_t bandH = f.ascent + f.descent;
+  const int16_t newL = penX;
+  const int16_t newR = penX + textWidth(f, s);
+  if (oldOk) {
+    if (oldL < newL) tft.fillRect(oldL, bandTop, newL - oldL, bandH, bg);
+    if (oldR > newR) tft.fillRect(newR, bandTop, oldR - newR, bandH, bg);
+  }
+  int16_t x = penX;
+  const char *p = s;
+  while (*p) {
+    const HudGlyph *g = findGlyph(f, nextUtf8(p));
+    if (!g) continue;
+    if (g->adv > 0) tft.fillRect(x, bandTop, g->adv, bandH, bg);
+    drawGlyphInk(tft, *g, x, baseline, color);
+    x += g->adv;
+  }
+  oldL = newL;
+  oldR = newR;
+  oldOk = true;
+}
 
 // 直接走 SPI 读控制器寄存器（tft_ 库初始化前调用，只读不改屏状态）
 uint32_t readControllerId(uint8_t cmd, uint8_t dummyBytes) {
@@ -109,10 +181,14 @@ void HudUi::begin() {
   tft_.fillScreen(COL_BG);
   tft_.setTextWrap(false);
 
-  u8g2_.begin(tft_);
-  u8g2_.setFontMode(1);        // 透明背景
-  u8g2_.setFontDirection(0);
-  u8g2_.setFont(u8g2_font_wqy12_t_gb2312);
+  // 顶部右侧：标签 + 3 位数字槽（右对齐）+ Hz 的版式，固定位置避免每秒跳动
+  const int16_t labelW = textWidth(hud_font_cn, "实时接收帧率");
+  const int16_t slot3 = 3 * textWidth(hud_font_top, "0");
+  const int16_t hzW = textWidth(hud_font_top, "Hz");
+  g_topHzX = TOP_RIGHT - hzW;
+  g_topNumRight = g_topHzX - 2;
+  const int16_t slotX = g_topNumRight - slot3;
+  g_topLabelX = slotX - 8 - labelW;
 
   drawStatic();
 
@@ -121,7 +197,7 @@ void HudUi::begin() {
     digitalWrite(TFT_BL, TFT_BL_ON);
   }
 
-  // 首帧先画成「等待连接 / --」
+  // 首帧先画成「等待连接 / ---」
   HudState empty;
   update(empty, false, 0, true);
 }
@@ -129,42 +205,32 @@ void HudUi::begin() {
 void HudUi::drawStatic() {
   tft_.fillScreen(COL_BG);
 
-  // 顶部状态栏底
-  tft_.fillRect(0, 0, SCREEN_W, STATUS_H, COL_PANEL);
-  tft_.drawFastHLine(0, STATUS_H, SCREEN_W, COL_LINE);
-  // 左右分隔线
-  tft_.drawFastVLine(SEP_X, SEP_Y, SEP_H, COL_LINE);
+  // 分隔线
+  tft_.drawFastHLine(0, DIVIDER_Y, SCREEN_W, COL_LINE);
+  tft_.drawFastVLine(DIVIDER_X, DIVIDER_Y0, DIVIDER_H, COL_LINE);
 
-  // 左侧：车速标签 + 单位
-  drawCN(SPEED_LABEL_X, SPEED_LABEL_BASELINE, "车速", COL_AMBER_DIM);
-  tft_.setTextSize(2);
-  tft_.setTextColor(COL_AMBER_DIM);
-  tft_.setCursor(UNIT_X, UNIT_Y);
-  tft_.print(F("km/h"));
+  // 顶部静态文字
+  drawText(tft_, hud_font_cn, g_topLabelX, TOP_BASE, "实时接收帧率", COL_TEXT);
+  drawText(tft_, hud_font_top, g_topHzX, TOP_BASE, "Hz", COL_TEXT);
 
-  // 右侧：字段标签（数值在 update 里动态绘制）
-  drawCN(SIDE_X, SOC_LABEL_BASELINE, "电量", COL_DIM);
-  drawCN(SIDE_X, RANGE_LABEL_BASELINE, "续航", COL_DIM);
-}
+  // 单位 km/h 居中
+  const int16_t unitW = textWidth(hud_font_unit, "km/h");
+  drawText(tft_, hud_font_unit, LEFT_CX - unitW / 2, UNIT_BASE, "km/h", COL_TEXT);
 
-void HudUi::drawCN(int16_t x, int16_t baselineY, const char *text, uint16_t color) {
-  u8g2_.setFont(u8g2_font_wqy12_t_gb2312);
-  u8g2_.setForegroundColor(color);
-  u8g2_.setCursor(x, baselineY);
-  u8g2_.print(text);
+  // 电量条底轨（圆角）
+  tft_.fillRoundRect(BAR_X, BAR_Y, BAR_W, BAR_H, BAR_H / 2, COL_GHOST);
 }
 
 void HudUi::update(const HudState &s, bool linkUp, uint8_t hz, bool force) {
   const bool validChanged = (s.valid != last_.valid);
 
-  // ---- 状态栏：连接状态 / 刷新率 / 测试通道 & ADB 恢复角标 ----
-  if (force || linkUp != last_.linkUp || s.valid != last_.valid ||
-      s.fromTest != last_.fromTest || s.adbRecovering != last_.adbRecovering ||
-      hz != last_.hz) {
-    drawStatusBar(s, linkUp, hz, force);
+  // ---- 顶部：连接状态 / 实时接收帧率 ----
+  if (force || linkUp != last_.linkUp) {
+    drawStatusText(linkUp);
     last_.linkUp = linkUp;
-    last_.fromTest = s.fromTest;
-    last_.adbRecovering = s.adbRecovering;
+  }
+  if (force || hz != last_.hz) {
+    drawHz(hz);
     last_.hz = hz;
   }
 
@@ -180,178 +246,58 @@ void HudUi::update(const HudState &s, bool linkUp, uint8_t hz, bool force) {
     last_.spd = spd;
   }
 
-  // ---- 挡位 ----
+  // ---- 档位 ----
   if (force || validChanged || s.gear != last_.gear) {
     drawGear(s);
     last_.gear = s.gear;
   }
 
-  // ---- 电量 ----
+  // ---- 电量（百分比 + 电量条）----
   if (force || validChanged || s.soc != last_.soc) {
     drawSoc(s);
     last_.soc = s.soc;
   }
 
-  // ---- 续航 ----
-  if (force || validChanged || s.rangeKm != last_.rangeKm) {
-    drawRange(s);
-    last_.rangeKm = s.rangeKm;
-  }
-
   last_.valid = s.valid;
+  last_.fromTest = s.fromTest;
+  last_.adbRecovering = s.adbRecovering;
 }
 
-void HudUi::drawStatusBar(const HudState &s, bool linkUp, uint8_t hz, bool force) {
-  // 连接状态文字、Hz、角标各自独立重绘，避免每秒更新 Hz 时把整条状态栏（尤其右侧角标）擦掉重画造成闪烁
-  const uint8_t textState = !linkUp ? 0 : (s.valid ? 2 : 1);
-  const uint8_t oldText = !last_.linkUp ? 0 : (last_.valid ? 2 : 1);
-  const uint8_t badge = (s.valid && s.fromTest) ? 1 : ((s.valid && s.adbRecovering) ? 2 : 0);
-  const uint8_t oldBadge = !last_.valid ? 0 : (last_.fromTest ? 1 : (last_.adbRecovering ? 2 : 0));
-
-  const bool textChanged = force || (textState != oldText);
-  const bool hzChanged = force || (hz != last_.hz);
-  const bool badgeChanged = force || (badge != oldBadge);
-
-  if (force) {
-    tft_.fillRect(0, 0, SCREEN_W, STATUS_H, COL_PANEL);
-    tft_.drawFastHLine(0, STATUS_H, SCREEN_W, COL_LINE);
-  } else {
-    if (textChanged) tft_.fillRect(0, 0, 206, STATUS_H, COL_PANEL);
-    if (hzChanged) tft_.fillRect(206, 0, 38, STATUS_H, COL_PANEL);
-    if (badgeChanged) tft_.fillRect(244, 0, SCREEN_W - 244, STATUS_H, COL_PANEL);
-  }
-
-  if (textChanged) {
-    const char *text;
-    uint16_t dotColor, textColor;
-    if (!linkUp) {
-      text = "等待蓝牙连接";
-      dotColor = COL_DIM;
-      textColor = COL_DIM;
-    } else if (!s.valid) {
-      text = "已连接 · 无数据";
-      dotColor = COL_AMBER;
-      textColor = COL_TEXT;
-    } else {
-      text = "蓝牙已连接";
-      dotColor = COL_GREEN;
-      textColor = COL_TEXT;
-    }
-    tft_.fillCircle(16, 15, 4, dotColor);
-    drawCN(28, 20, text, textColor);
-  }
-
-  // 实测有效帧率
-  if (hzChanged) {
-    char hzBuf[12];
-    snprintf(hzBuf, sizeof(hzBuf), "%u Hz", (unsigned)hz);
-    drawCN(SIDE_X, 20, hzBuf, linkUp ? COL_DIM : COL_GHOST);
-  }
-
-  // 角标：测试通道优先，其次 ADB 恢复中
-  if (badgeChanged) {
-    if (badge == 1) {
-      tft_.fillRoundRect(252, 5, 58, 20, 5, COL_AMBER);
-      drawCN(257, 20, "测试通道", COL_BG);
-    } else if (badge == 2) {
-      tft_.fillRoundRect(244, 5, 66, 20, 5, COL_CYAN);
-      drawCN(249, 20, "ADB 恢复中", COL_BG);
-    }
-  } else if (hzChanged && badge != 0) {
-    // 长帧率文字可能压到角标左缘，重画一次角标（同色覆盖，不会擦白）
-    if (badge == 2) {
-      tft_.fillRoundRect(244, 5, 66, 20, 5, COL_CYAN);
-      drawCN(249, 20, "ADB 恢复中", COL_BG);
-    }
-  }
+void HudUi::drawStatusText(bool linkUp) {
+  // 连接状态变化不频繁，直接整块清掉左侧状态区再画
+  tft_.fillRect(0, 0, g_topLabelX - 8, DIVIDER_Y, COL_BG);
+  drawText(tft_, hud_font_cn, STATUS_X, TOP_BASE, linkUp ? "蓝牙已连接" : "等待连接", COL_TEXT);
 }
 
-// 七段数码管单 digit 绘制。
-// digit: 0..9 正常数字；-1 表示无效状态，只点亮中间横段显示 "-"
-// lit=false 时所有段熄灭（用于隐藏前导零，保留暗段轮廓）
-void HudUi::drawDigit(int16_t x, int16_t y, int16_t w, int16_t h, int16_t t,
-                      int8_t digit, bool lit, uint16_t onColor, uint16_t offColor) {
-  static const uint8_t kSegMask[10] = {
-      0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F};
-
-  const int16_t g = 4;
-  const int16_t vh = (h - 3 * t - 4 * g) / 2;
-  const int16_t hx = x + t + g;
-  const int16_t hw = w - 2 * (t + g);
-  const int16_t midY = y + (h - t) / 2;
-  const int16_t topV = y + t + g;
-  const int16_t botV = y + h - t - g - vh;
-
-  uint8_t mask = 0;
-  const bool dash = (digit < 0);
-  if (!dash && lit && digit <= 9) {
-    mask = kSegMask[digit];
-  }
-
-  uint16_t cA = (mask & 0x01) ? onColor : offColor;  // 上
-  uint16_t cB = (mask & 0x02) ? onColor : offColor;  // 右上
-  uint16_t cC = (mask & 0x04) ? onColor : offColor;  // 右下
-  uint16_t cD = (mask & 0x08) ? onColor : offColor;  // 下
-  uint16_t cE = (mask & 0x10) ? onColor : offColor;  // 左下
-  uint16_t cF = (mask & 0x20) ? onColor : offColor;  // 左上
-  uint16_t cG = (mask & 0x40) ? onColor : offColor;  // 中
-  if (dash) {
-    cG = onColor;  // 无效数据：显示 "-"
-  }
-
-  tft_.fillRect(hx, y, hw, t, cA);
-  tft_.fillRect(x + w - t, topV, t, vh, cB);
-  tft_.fillRect(x + w - t, botV, t, vh, cC);
-  tft_.fillRect(hx, y + h - t, hw, t, cD);
-  tft_.fillRect(x, botV, t, vh, cE);
-  tft_.fillRect(x, topV, t, vh, cF);
-  tft_.fillRect(hx, midY, hw, t, cG);
+void HudUi::drawHz(uint8_t hz) {
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%u", (unsigned)hz);
+  const int16_t w = textWidth(hud_font_top, buf);
+  drawTextTracked(tft_, hud_font_top, g_topNumRight - w, TOP_BASE, buf,
+                  COL_TEXT, COL_BG, last_.hzL, last_.hzR, last_.hzOk);
 }
 
 void HudUi::drawSpeed(const HudState &s) {
-  int spd = 0;
+  char buf[8];
   if (s.valid) {
-    spd = (int)lroundf(s.speedKmh);
+    int spd = (int)lroundf(s.speedKmh);
     if (spd < 0) spd = 0;
     if (spd > 999) spd = 999;
+    snprintf(buf, sizeof(buf), "%d", spd);
+  } else {
+    strcpy(buf, "---");
   }
-  static const int kPlace[3] = {100, 10, 1};
-
-  for (int i = 0; i < 3; i++) {
-    const int16_t x = SPEED_X + i * (SPEED_W + SPEED_GAP);
-    if (!s.valid) {
-      // 无效 / 超时：三位都显示暗色 "-"
-      drawDigit(x, SPEED_Y, SPEED_W, SPEED_H, SPEED_T, -1, true, COL_DIM, COL_GHOST);
-      continue;
-    }
-    const int8_t d = (int8_t)((spd / kPlace[i]) % 10);
-    const bool show = (i == 2) || (spd >= kPlace[i]);  // 隐藏前导零
-    drawDigit(x, SPEED_Y, SPEED_W, SPEED_H, SPEED_T, d, show, COL_AMBER, COL_GHOST);
-  }
+  const int16_t w = textWidth(hud_font_big, buf);
+  drawTextTracked(tft_, hud_font_big, LEFT_CX - w / 2, SPEED_BASE, buf,
+                  COL_TEXT, COL_BG, last_.spdL, last_.spdR, last_.spdOk);
 }
 
 void HudUi::drawGear(const HudState &s) {
-  const bool ok = s.valid && s.gear <= 3;
-
-  tft_.fillRoundRect(GEAR_X, GEAR_Y, GEAR_W, GEAR_H, GEAR_R, COL_PANEL);
-  tft_.drawRoundRect(GEAR_X, GEAR_Y, GEAR_W, GEAR_H, GEAR_R, COL_LINE);
-
-  uint16_t color = COL_DIM;
-  char ch = '-';
-  if (ok) {
-    ch = "PRND"[s.gear];
-    switch (s.gear) {
-      case 0: color = COL_GREEN; break;  // P
-      case 1: color = COL_RED;   break;  // R
-      case 2: color = COL_CYAN;  break;  // N
-      default: color = COL_AMBER; break; // D
-    }
-  }
-
-  tft_.setTextSize(6);  // 字符单元 36x48，居中于 92x76 的方框
-  tft_.setTextColor(color);
-  tft_.setCursor(GEAR_X + (GEAR_W - 36) / 2, GEAR_Y + (GEAR_H - 48) / 2);
-  tft_.print(ch);
+  char buf[2] = {'-', 0};
+  if (s.valid && s.gear <= 3) buf[0] = "PRND"[s.gear];
+  const int16_t w = textWidth(hud_font_gear, buf);
+  drawTextTracked(tft_, hud_font_gear, RIGHT_CX - w / 2, GEAR_BASE, buf,
+                  COL_TEXT, COL_BG, last_.gearL, last_.gearR, last_.gearOk);
 }
 
 void HudUi::drawSoc(const HudState &s) {
@@ -362,74 +308,17 @@ void HudUi::drawSoc(const HudState &s) {
   } else {
     strcpy(buf, "--");
   }
-  const uint16_t color = !ok ? COL_DIM : (s.soc <= 15 ? COL_RED : COL_TEXT);
+  const int16_t w = textWidth(hud_font_soc, buf);
+  drawTextTracked(tft_, hud_font_soc, RIGHT_CX - w / 2, SOC_BASE, buf,
+                  COL_TEXT, COL_BG, last_.socL, last_.socR, last_.socOk);
 
-  // 数值右对齐；防闪烁：先画新文字，再擦掉旧文字左侧多出来的部分（不再“整块先擦后写”）
-  tft_.setTextSize(2);
-  tft_.setTextColor(color);
-  int16_t x1, y1;
-  uint16_t w, h;
-  tft_.getTextBounds(buf, 0, 0, &x1, &y1, &w, &h);
-  const int16_t newX = SIDE_R - (int16_t)w - x1;
-  if (last_.socTextX < 0) {
-    tft_.fillRect(SIDE_X, SOC_VAL_Y, SIDE_W, VAL_H, COL_BG);
-  }
-  tft_.setCursor(newX, SOC_VAL_Y);
-  tft_.print(buf);
-  if (last_.socTextX >= 0 && last_.socTextX < newX) {
-    tft_.fillRect(last_.socTextX, SOC_VAL_Y, newX - last_.socTextX, VAL_H, COL_BG);
-  }
-  last_.socTextX = newX;
-
-  // 电量条：只重画发生变化的那一段，避免先整条清空再填充的闪烁
-  int16_t fw = 0;
-  uint16_t barColor = COL_GHOST;
+  // 电量条：面积很小（62x10），整条重绘即可，不闪
+  tft_.fillRoundRect(BAR_X, BAR_Y, BAR_W, BAR_H, BAR_H / 2, COL_GHOST);
   if (ok && s.soc > 0) {
-    fw = (int16_t)((uint32_t)SIDE_W * s.soc / 100);
-    if (fw < 2) fw = 2;
-    barColor = (s.soc <= 15) ? COL_RED : COL_AMBER;
+    int16_t fw = (int16_t)((uint32_t)BAR_W * s.soc / 100);
+    if (fw < BAR_H) fw = BAR_H;
+    tft_.fillRoundRect(BAR_X, BAR_Y, fw, BAR_H, BAR_H / 2, COL_TEXT);
   }
-  if (last_.barW < 0) {
-    tft_.fillRect(SIDE_X, BAR_Y, SIDE_W, BAR_H, COL_GHOST);
-    if (fw > 0) tft_.fillRect(SIDE_X, BAR_Y, fw, BAR_H, barColor);
-  } else {
-    if (fw > last_.barW) {
-      tft_.fillRect(SIDE_X + last_.barW, BAR_Y, fw - last_.barW, BAR_H, barColor);
-    } else if (fw < last_.barW) {
-      tft_.fillRect(SIDE_X + fw, BAR_Y, last_.barW - fw, BAR_H, COL_GHOST);
-    }
-    if (barColor != last_.barColor && fw > 0) {
-      tft_.fillRect(SIDE_X, BAR_Y, fw, BAR_H, barColor);
-    }
-  }
-  last_.barW = fw;
-  last_.barColor = barColor;
-}
-
-void HudUi::drawRange(const HudState &s) {
-  const bool ok = s.valid && s.rangeKm <= 1500;
-  char buf[16];
-  if (ok) {
-    snprintf(buf, sizeof(buf), "%u km", (unsigned)s.rangeKm);
-  } else {
-    strcpy(buf, "--");
-  }
-
-  tft_.setTextSize(2);
-  tft_.setTextColor(ok ? COL_TEXT : COL_DIM);
-  int16_t x1, y1;
-  uint16_t w, h;
-  tft_.getTextBounds(buf, 0, 0, &x1, &y1, &w, &h);
-  const int16_t newX = SIDE_R - (int16_t)w - x1;
-  if (last_.rangeTextX < 0) {
-    tft_.fillRect(SIDE_X, RANGE_VAL_Y, SIDE_W, VAL_H, COL_BG);
-  }
-  tft_.setCursor(newX, RANGE_VAL_Y);
-  tft_.print(buf);
-  if (last_.rangeTextX >= 0 && last_.rangeTextX < newX) {
-    tft_.fillRect(last_.rangeTextX, RANGE_VAL_Y, newX - last_.rangeTextX, VAL_H, COL_BG);
-  }
-  last_.rangeTextX = newX;
 }
 
 #endif  // HUD_DISPLAY == HUD_DISPLAY_ILI9341
